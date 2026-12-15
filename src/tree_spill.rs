@@ -431,6 +431,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(target_os = "linux")]
     fn sweep_keeps_live_servers_and_removes_gone_or_reused_pids() {
         let (root, dir) = scratch("sweep");
         ensure_private_dir(&dir).unwrap();
@@ -456,6 +457,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(target_os = "linux")]
     fn sweep_removes_files_older_than_an_hour() {
         let (root, dir) = scratch("age");
         ensure_private_dir(&dir).unwrap();

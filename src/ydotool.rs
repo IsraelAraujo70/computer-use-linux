@@ -674,6 +674,7 @@ esac
     }
 
     #[test]
+    #[cfg(target_os = "linux")]
     fn implicit_socket_requires_private_runtime_directory_and_socket() {
         let root = TestDirectory::with_sockets("implicit-socket", YDOTOOL_SOCKET_NAME);
         let socket_path = root.0.join(YDOTOOL_SOCKET_NAME);
@@ -701,6 +702,7 @@ esac
     }
 
     #[test]
+    #[cfg(target_os = "linux")]
     fn implicit_socket_rejects_shared_tmp_and_wrong_owner() {
         let uid = unsafe { libc::geteuid() };
         assert!(implicit_socket_path(Some(OsStr::new("/tmp")), uid).is_err());
@@ -747,6 +749,7 @@ esac
     }
 
     #[test]
+    #[cfg(target_os = "linux")]
     fn accepts_supported_raw_cli_without_xdg_runtime_dir() {
         let root = TestDirectory::new("no-xdg-cli");
         let ydotool = fake_supported_ydotool(&root.0);

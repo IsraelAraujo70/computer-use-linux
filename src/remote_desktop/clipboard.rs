@@ -1267,6 +1267,7 @@ mod tests {
     }
 
     #[tokio::test]
+    #[cfg(target_os = "linux")]
     async fn fake_portal_preserves_rich_clipboard_retries_parallel_read_and_serves_transfers() {
         let state = Arc::new(StdMutex::new(FakePortalState {
             grant_clipboard: true,
@@ -1347,6 +1348,7 @@ mod tests {
     }
 
     #[tokio::test]
+    #[cfg(target_os = "linux")]
     async fn fake_portal_handles_empty_clipboard_and_unsets_cleanly() {
         let state = Arc::new(StdMutex::new(FakePortalState {
             grant_clipboard: true,
@@ -1380,6 +1382,7 @@ mod tests {
     }
 
     #[tokio::test]
+    #[cfg(target_os = "linux")]
     async fn fake_portal_empty_restore_propagates_sentinel_failure_without_unsetting() {
         let state = Arc::new(StdMutex::new(FakePortalState {
             grant_clipboard: true,
@@ -1417,6 +1420,7 @@ mod tests {
     }
 
     #[tokio::test]
+    #[cfg(target_os = "linux")]
     async fn fake_portal_rejects_oversized_mime_payload_without_invalidating_session() {
         let state = Arc::new(StdMutex::new(FakePortalState {
             grant_clipboard: true,
@@ -1444,6 +1448,7 @@ mod tests {
     }
 
     #[tokio::test]
+    #[cfg(target_os = "linux")]
     async fn fake_portal_detects_mid_read_owner_change() {
         let state = Arc::new(StdMutex::new(FakePortalState {
             grant_clipboard: true,
@@ -1473,6 +1478,7 @@ mod tests {
     }
 
     #[tokio::test]
+    #[cfg(target_os = "linux")]
     async fn fake_portal_keyboard_cleanup_preserves_session_when_keys_release_cleanly() {
         let state = Arc::new(StdMutex::new(FakePortalState {
             grant_clipboard: true,
@@ -1518,6 +1524,7 @@ mod tests {
     }
 
     #[tokio::test]
+    #[cfg(target_os = "linux")]
     async fn fake_portal_keyboard_cleanup_closes_session_when_key_release_fails() {
         let state = Arc::new(StdMutex::new(FakePortalState {
             grant_clipboard: true,
@@ -1555,6 +1562,7 @@ mod tests {
     }
 
     #[tokio::test]
+    #[cfg(target_os = "linux")]
     async fn fake_portal_drop_closes_session_without_explicit_close() {
         let state = Arc::new(StdMutex::new(FakePortalState {
             grant_clipboard: true,
@@ -1578,6 +1586,7 @@ mod tests {
     }
 
     #[tokio::test]
+    #[cfg(target_os = "linux")]
     async fn fake_portal_rejects_session_without_clipboard_grant() {
         let state = Arc::new(StdMutex::new(FakePortalState {
             grant_clipboard: false,

@@ -45,6 +45,8 @@ use rmcp::{
 };
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
+// Command and Stdio serve the Linux routes and their tests.
+#[cfg_attr(target_os = "macos", allow(unused_imports))]
 use std::{
     collections::BTreeMap,
     env,
@@ -456,8 +458,17 @@ impl ComputerUseLinux {
                 router.map.remove("js");
                 router.map.remove("js_reset");
             }
+            // GNOME Shell extension and XDG portal setup have no macOS meaning.
+            if cfg!(target_os = "macos") {
+                router.map.remove("setup_window_targeting");
+                router.map.remove("reset_portal_session");
+            }
         }
         for route in router.map.values_mut() {
+            #[cfg(target_os = "macos")]
+            if let Some(description) = macos_tool_description(&route.attr.name) {
+                route.attr.description = Some(description.into());
+            }
             let input_schema = Arc::make_mut(&mut route.attr.input_schema);
             for value in input_schema.values_mut() {
                 sanitize_unsigned_integer_formats(value);
@@ -1380,6 +1391,12 @@ impl ComputerUseLinux {
             message.push(' ');
             message.push_str(&note);
         }
+        // Other apps' dialogs floating over the screen may block input, and
+        // system security prompts are the user's to answer.
+        #[cfg(target_os = "macos")]
+        for note in crate::macos::ax_tree::floating_dialog_notes(tree_root_pid).await {
+            message.push_str(&format!(" Note: {note}."));
+        }
 
         // Full diagnostics are huge (portal/process dumps); emit them only on
         // request. The compact readiness block always travels, and failures get
@@ -1398,7 +1415,12 @@ impl ComputerUseLinux {
             window_context,
             window_error,
             window_permissions_hint,
-            backend: "linux-atspi".to_string(),
+            backend: if cfg!(target_os = "macos") {
+                "macos-ax"
+            } else {
+                "linux-atspi"
+            }
+            .to_string(),
             screenshot: screenshot.as_ref().map(|capture| ScreenshotSummary {
                 file_path: screenshot_file.clone(),
                 ..ScreenshotSummary::from(capture)
@@ -2078,8 +2100,9 @@ impl ComputerUseLinux {
     )]
     async fn click(
         &self,
-        Parameters(params): Parameters<ClickParams>,
+        Parameters(mut params): Parameters<ClickParams>,
     ) -> Result<CallToolResult, ErrorData> {
+        macos_foreground_is_background(&mut params.delivery);
         let capture = params.capture.clone();
         let target = params.window_target();
         let background = params.delivery == Some(KeyboardDelivery::Background);
@@ -2479,7 +2502,7 @@ impl ComputerUseLinux {
                 let mut output =
                     action_result("click", result.map(|result| result.outputs), received);
                 if output.ok && used_xdotool {
-                    output.message = "Action sent through xdotool (X11 XTEST).".to_string();
+                    output.message = XDOTOOL_NOTE.to_string();
                 }
                 // Nothing was sent when the dispatch failed.
                 let off_screen_note = if output.ok {
@@ -2896,8 +2919,9 @@ impl ComputerUseLinux {
     )]
     async fn scroll(
         &self,
-        Parameters(params): Parameters<ScrollParams>,
+        Parameters(mut params): Parameters<ScrollParams>,
     ) -> Result<CallToolResult, ErrorData> {
+        macos_foreground_is_background(&mut params.delivery);
         let capture = params.capture.clone();
         let target = params.window_target();
         let background = params.delivery == Some(KeyboardDelivery::Background);
@@ -3242,7 +3266,7 @@ impl ComputerUseLinux {
                 .is_ok_and(|result| result.backend == KeyboardCommandBackend::Xdotool);
             let mut output = action_result("scroll", result.map(|result| result.outputs), received);
             if output.ok && used_xdotool {
-                output.message = "Action sent through xdotool (X11 XTEST).".to_string();
+                output.message = XDOTOOL_NOTE.to_string();
             }
             let off_screen_note = match target_point {
                 Some((x, y)) if output.ok => {
@@ -3458,8 +3482,9 @@ impl ComputerUseLinux {
     )]
     async fn drag(
         &self,
-        Parameters(params): Parameters<DragParams>,
+        Parameters(mut params): Parameters<DragParams>,
     ) -> Result<CallToolResult, ErrorData> {
+        macos_foreground_is_background(&mut params.delivery);
         let capture = params.capture.clone();
         let target = params.window_target();
         let background = params.delivery == Some(KeyboardDelivery::Background);
@@ -4098,7 +4123,7 @@ impl ComputerUseLinux {
                     focus.clone(),
                 );
                 if used_xdotool {
-                    output.message = "Action sent through xdotool (X11 XTEST).".to_string();
+                    output.message = XDOTOOL_NOTE.to_string();
                 }
                 if output.ok && focus.is_some() {
                     let notes = self.input_landing_notes(focus.as_ref(), false).await;
@@ -4640,7 +4665,7 @@ impl ComputerUseLinux {
                 focus.clone(),
             );
             if used_xdotool {
-                output.message = "Action sent through xdotool (X11 XTEST). WARNING: X11 keyboard layout fidelity is unverified. xdotool can silently substitute symbols under non-US XKB layouts (reported with br/ABNT2) or changing keymap state. Re-observe the text before pressing Enter, submitting it, or treating it as delivered; do not retry blindly.".to_string();
+                output.message = XDOTOOL_TYPE_NOTE.to_string();
             }
             if let Some(warning) = layout_warning {
                 output = with_notes(output, vec![warning]);
@@ -4756,6 +4781,32 @@ impl ComputerUseLinux {
     }
 
     #[tool(
+        name = "app",
+        description = "Open, switch to, or move/resize an app window. mode=launch opens an app by name (Safari, Firefox; a bundle id on macOS, a desktop entry or program on Linux); on macOS it opens in the background and becomes the agent's app. mode=switch focuses the app's window (macOS: selects it for input without bringing it to the front). mode=resize sets x/y and/or width/height of window_id, of name's window, or of the focused window.",
+        annotations(
+            read_only_hint = false,
+            destructive_hint = false,
+            idempotent_hint = false,
+            open_world_hint = true
+        )
+    )]
+    async fn app(
+        &self,
+        Parameters(params): Parameters<crate::apps::AppParams>,
+    ) -> Json<ActionOutput> {
+        let received = Some(serde_json::json!(params.clone()));
+        let _input_guard = Arc::clone(&self.input_operation_lock).lock_owned().await;
+        let result = crate::apps::app_action(&params).await;
+        Json(ActionOutput {
+            ok: result.is_ok(),
+            implemented: true,
+            action: format!("app {}", params.mode.trim()),
+            message: result.unwrap_or_else(|error| error),
+            received,
+        })
+    }
+
+    #[tool(
         name = "run_batch",
         description = "Execute an ordered sequence of desktop actions (click, type_text, press_key, set_value, scroll, drag, activate_window, get_app_state, screenshot, or sleep_ms) strictly sequentially in a single tool call. Keeps the AT-SPI snapshot_id cache warm and propagates snapshot_id across steps by default. Stops on the first error unless stop_on_error=false, and returns compact step results plus up to the last 2 captured screenshots.",
         annotations(
@@ -4809,13 +4860,49 @@ impl ComputerUseLinux {
     }
 }
 
+#[cfg_attr(target_os = "macos", allow(dead_code))]
 const DEFAULT_SERVER_INSTRUCTIONS_BODY: &str = "Begin every turn that uses Computer Use by calling get_app_state. If diagnostics report disabled GNOME accessibility, call setup_accessibility before asking the user to retry. Use list_windows/focused_window before targeted keyboard input. If readiness reports can_query_windows or can_focus_windows false on GNOME, call setup_window_targeting to install the GNOME Shell extension, then ask the user to log out and back in if the setup report says a shell reload is required. This Linux backend captures size-bounded screenshots (pixelflux when configured, grim where the compositor implements wlr-screencopy, GNOME Shell, the XDG portal, native X11, gnome-screenshot), reads AT-SPI trees with action/value metadata, invokes native AT-SPI actions, sets AT-SPI values or editable text, lists and focuses compositor windows through registered Linux window backends when the session permits it, and attaches best-effort terminal tty/process metadata to terminal windows. Click, scroll and drag try pixelflux when configured, xdotool on native X11, the uinput pointer, the RemoteDesktop portal (an open portal session, or when ydotool is absent, on COSMIC, or when forced), then ydotool outside Wayland. On Wayland a point never goes through ydotool: without uinput or the portal a coordinate action is refused; a coordinate scroll sends the move and the wheel through the uinput pointer, and an untargeted scroll sends the wheel through ydotool, or the portal without its daemon. The uinput pointer is sized to the latest full screenshot; take a new one after the desktop size changes. type_text sends literal text through pixelflux when configured (an unreachable pixelflux falls through), KDE clipboard paste on Plasma Wayland (raw ydotool when Klipper cannot be read), wtype on compatible Wayland compositors, portal keysyms on other Wayland sessions, or xdotool on X11. Portal text startup or conversion failures return an error without replaying through ydotool. GNOME preflights the complete text against every configured keyboard layout group because the background reader cannot establish the active group; rejected text goes into the target's focused editable field through AT-SPI EditableText and must read back, and otherwise can use set_value on an editable field. With paste_fallback, GNOME tries AT-SPI first and uses portal clipboard paste when no AT-SPI edit is possible, restoring every offered clipboard MIME type and leaving any newer owner unchanged; paste success confirms dispatch only. Raw ydotool text is limited to printable ASCII, tab and newline, uses US physical key positions, and requires checking the resulting field contents under the active layout. Screenshot results include width/height for the returned image plus coordinate_width/coordinate_height and scale for desktop coordinate conversion; request more detail with max_width, max_height, max_bytes, format=jpeg, quality, or a smaller target/crop instead of relying on unbounded screenshots. On niri with no forced screenshot backend, screenshot and screenshot_after=\"window\" can use screenshot-window when bounds are unavailable. This shows a desktop notification and replaces the clipboard, which is restored only if it still contains the captured PNG. Mutating tools (click, type_text, press_key, scroll, drag, perform_action, set_value, activate_window, move_window, resize_window) accept optional screenshot_after (true, \"screen\", or \"window\") with format/quality/scale/max_width/max_height/max_bytes, optional screenshot_file_path (an absolute path to a new file, stdio only, refused over HTTP) to save the screenshot there instead of returning image content, and optional include_tree=true to return post-action observation in the same tool call. A failed action returns no observation, except set_value with verified=false. Tools with readOnlyHint=false may mutate local desktop or application state; hosts should require approval for actions that can submit, delete, send, purchase, or overwrite data. For element-targeted actions, prefer element_index from the latest get_app_state result; click, perform_action, and set_value can also use semantic role/name/text/states selectors when the target is unique. Pass that result's snapshot_id with the index or selector: each get_app_state or include_tree tree replaces the cached one, and a call naming a replaced snapshot is refused before any input. type_text and press_key accept optional window_id, pid, app_id, wm_class, title, tty, terminal_pid, terminal_command, or terminal_cwd selectors and refuse targeted input if focus cannot be verified. After targeted keyboard input, results append focused-element feedback from AT-SPI (role, name, editable); type_text also warns when a concrete non-terminal focus is not editable. Exact window focus alone does not suppress a missing-focus warning; only a complete scoped tree containing window/menu chrome without content makes it informational. Terminals accept keyboard input without an EditableText interface. On Hyprland, wtype passes classified nonsecret text as one literal argument after -- to avoid stdin keymap-refresh corruption; that text is visible in process arguments, so confirmed password fields are rejected (use set_value), and terminals and ambiguous fields, with or without AT-SPI, use private stdin for at most 100 Unicode characters per call (split larger input or expose accessibility). Input classification has its own 1500 ms budget, independent of the 250 ms cosmetic indicator timeout. Other compatible compositors retain stdin. The wtype path rejects NUL and more than 131071 UTF-8 bytes before focus or indicators. X11 xdotool can silently substitute symbols under non-US XKB layouts (reported with br/ABNT2) or changing keymap state; inspect the text before pressing Enter or submitting it. A successful type_text result through a keyboard backend confirms dispatch only and leaves field contents unverified; only the GNOME AT-SPI fallback reads the field back. Re-observe the target before retrying. Screenshot, keyboard and move/resize results warn when the target window is partly or fully off-screen; click, scroll and drag results warn when a coordinate is off the screenshot or between monitors (not through pixelflux, and not for KWin element clicks, which KWin maps onto an output). move_window and resize_window, which bring a window back on-screen, work only through the GNOME Shell extension or X11/EWMH (wmctrl). scroll accepts the same window targeting and relative coordinates as click; on both, a window target is raised and focused first, and nothing is sent when focus cannot be verified. get_app_state returns a compact readiness block and compact tree nodes (null, empty and default fields left out, actions listed by name) by default; pass verbose=true for the full diagnostics dump and full nodes. Pass interactive_only=true to get only nodes with an action, editable text or a value, plus headings, status/live regions, windows and dialogs; containers are collapsed and element_index values match the full tree. A title or window_id target narrows an app that exposes several windows under one AT-SPI application root (Chromium) to that window's subtree, keeping the app's popups and dialogs. Scope get_app_state with app_name_or_bundle_identifier or a window target (window_id, pid, app_id, wm_class, title); without one it returns the whole desktop AT-SPI tree, reports tree_scoped=false, and warns in message, which can flood context. accessibility_tree_truncated=true means the node, depth, read, or time budget stopped traversal with unread elements left; recover by scoping to a narrower app or window target and raising max_nodes or max_depth (hard caps 10000 and 64), not by lowering max_nodes. A compacted tree too large to return inline comes back as its leading nodes, with accessibility_tree_partial=true, plus accessibility_tree_spill.path (absent when the file could not be written), a private JSON file with the whole tree and the same element_index values; search that file instead of requesting the tree again, or page through it with get_tree_page when files are not readable. Electron apps with only window/menu chrome may need --force-renderer-accessibility to expose renderer content.";
 
+#[cfg_attr(target_os = "macos", allow(dead_code))]
 const REPL_ONLY_SERVER_INSTRUCTIONS: &str = "Control Linux desktop apps through the persistent desktop JavaScript REPL (`js` / `js_reset`). Start with `await desktop.getState()` or `const win = await desktop.window(titleOrApp)`. Use `win.summary()` for a compact interactive AT-SPI listing, `win.find(matcher)` / `win.clickAll(...)` / `win.waitFor(...)` / `win.type(...)` / `win.hotkey(...)` / `win.screenshot()` for multi-step workflows, `desktop.setupAccessibility()` / `desktop.setupWindowTargeting()` if diagnostics report missing setup, and `desktop.help()` for the full handle API. Tools with readOnlyHint=false may mutate local desktop or application state; hosts should require approval for actions that can submit, delete, send, purchase, or overwrite data.";
+
+/// macOS wording for the tools whose Linux descriptions name AT-SPI,
+/// Wayland, X11 or GNOME; parameters and results are the same.
+#[cfg(target_os = "macos")]
+fn macos_tool_description(name: &str) -> Option<&'static str> {
+    Some(match name {
+        "doctor" => "Check macOS permissions (Accessibility, Screen Recording) for this binary, the displays and the window server. readiness.ready is true when nothing blocks; readiness.blockers names the fix for each failure.",
+        "setup_accessibility" => "Report whether this binary holds the macOS Accessibility grant. macOS has no switch to turn it on: the user grants it in System Settings → Privacy & Security → Accessibility.",
+        "list_apps" => "List running apps. accessible_apps has name (with bundle id) and pid, usable as app_name_or_bundle_identifier or pid; apps has name, pid and bundle id.",
+        "list_windows" => "List on-screen app windows, frontmost first, with window_id (CGWindowID), title, app (wm_class), bundle id (app_id), pid and bounds in screen points. focused marks the agent's window (activate_window), not the user's.",
+        "focused_window" => "Return the agent's window: the one activate_window selected, else the front window of the app the agent last read or acted on. macOS runs in the background, so this is not the user's focus.",
+        "activate_window" => "Select the window the agent works in. macOS runs in the background: nothing comes to the front and the user's pointer and keyboard stay theirs; keys then go to this window's app.",
+        "get_app_state" => "Read an app's accessibility tree (AX, with AT-SPI role, state and action names) and optionally a screenshot. Scope it with app_name_or_bundle_identifier (name, English bundle name or bundle id) or pid; the app read becomes the agent's input target. Pass the result's snapshot_id with element_index actions. An unknown app name is an error, never the frontmost app.",
+        "screenshot" => "Capture the desktop (every display, from 0,0, one pixel per point) or a window target. The agent's window is drawn on top as the agent sees it, even when covered. Results include coordinate_width/coordinate_height and scale for converting image pixels to the click coordinate space.",
+        "click" => "Click an element by element_index (or role/name/text), or x/y in screen points. Runs in the background without moving the pointer: elements use their accessibility action; x/y acts on the target app's element under the point (even if another window covers it). delivery is accepted; every macOS click is already background.",
+        "drag" => "Not available on macOS: background mode never takes the pointer, and a drag needs it.",
+        "scroll" => "Scroll the target app's scroll area under an element or x/y point (default: the agent's window center) by moving its scroll bar, in the background without the pointer.",
+        "perform_action" => "Invoke a named accessibility action of an element (click = AXPress, showContextMenu, increment, decrement, confirm, raise; default: its primary action).",
+        "set_value" => "Set an element's value through AXValue (native text fields, sliders, steppers). Web text fields are typed instead (pages see input events): on refusal, use type_text with the element_index.",
+        "press_key" => "Press a key or chord, e.g. Enter, Escape, Tab, ArrowDown, Cmd+L, Cmd+Shift+T, Ctrl+C (Cmd/Super/Meta = Command, Alt/Option = Option; letters, digits, F1-F12, Home/End/PageUp/PageDown, Backspace, Delete, Space). Keys go to the target app's process in the background (pid or a window target, else the app last read), never to the user's frontmost app. With element_index, Enter/space run the element's action instead.",
+        "type_text" => "Type text in the background as Unicode key events (any layout, no clipboard) to the target app's focused element (pid or a window target, else the app last read), never to the user's frontmost app. With element_index (or role/name), the element takes focus first and its value is read back. Newline presses Return. To replace a field's content use set_value.",
+        "move_window" => "Move a window to x,y (screen points) through AX, in the background.",
+        "resize_window" => "Resize a window through AX, in the background.",
+        _ => return None,
+    })
+}
+
+#[cfg(target_os = "macos")]
+const MACOS_SERVER_INSTRUCTIONS: &str = "macOS Computer Use runs in the background: it never moves the user's pointer, takes their keyboard focus or brings an app to the front. Begin with get_app_state scoped by app_name_or_bundle_identifier or pid; the app read becomes the agent's target, and keys and clicks go only to it (input without a target is refused). Act by element_index with the result's snapshot_id: click and press_key run AX actions, type_text types Unicode key events to the app's process, set_value writes AXValue on native fields. app mode=launch opens an app in the background. Screenshots and x/y coordinates are global screen points from 0,0. drag is not available. Tools with readOnlyHint=false may mutate application state; hosts should require approval for actions that can submit, delete, send, purchase, or overwrite data.";
 
 #[tool_handler(router = self.mcp_tool_router())]
 impl ServerHandler for ComputerUseLinux {
     fn get_info(&self) -> rmcp::model::ServerConfig {
+        #[cfg(target_os = "macos")]
+        let instructions = format!(
+            "For multi-step sequences on known targets, prefer `run_batch`. {MACOS_SERVER_INSTRUCTIONS}"
+        );
+        #[cfg(not(target_os = "macos"))]
         let instructions = if crate::repl::repl_only_enabled(self.http_transport) {
             REPL_ONLY_SERVER_INSTRUCTIONS.to_string()
         } else if crate::repl::repl_enabled_for_transport(self.http_transport) {
@@ -6875,6 +6962,27 @@ impl DragParams {
     }
 }
 
+/// What the X11 input route reports. On macOS the same route posts CGEvents
+/// to the target app and runs AX actions (`macos::input`).
+#[cfg(not(target_os = "macos"))]
+const XDOTOOL_NOTE: &str = "Action sent through xdotool (X11 XTEST).";
+#[cfg(target_os = "macos")]
+const XDOTOOL_NOTE: &str =
+    "Action sent in the background to the target app (macOS CGEvent or AX action).";
+#[cfg(not(target_os = "macos"))]
+const XDOTOOL_TYPE_NOTE: &str = "Action sent through xdotool (X11 XTEST). WARNING: X11 keyboard layout fidelity is unverified. xdotool can silently substitute symbols under non-US XKB layouts (reported with br/ABNT2) or changing keymap state. Re-observe the text before pressing Enter, submitting it, or treating it as delivered; do not retry blindly.";
+#[cfg(target_os = "macos")]
+const XDOTOOL_TYPE_NOTE: &str = "Typed in the background as macOS Unicode key events to the target app, independent of the keyboard layout. Re-observe the field before submitting.";
+
+/// macOS input never takes the user's pointer or keyboard focus (AX actions
+/// and CGEvents posted to the target app), so the normal route already is a
+/// background one and `delivery: "background"` takes it.
+fn macos_foreground_is_background(delivery: &mut Option<KeyboardDelivery>) {
+    if cfg!(target_os = "macos") && *delivery == Some(KeyboardDelivery::Background) {
+        *delivery = None;
+    }
+}
+
 /// How type_text and press_key deliver input.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
 #[serde(rename_all = "lowercase")]
@@ -6965,6 +7073,8 @@ impl BackgroundKeyboardParams {
     fn background(&self) -> std::result::Result<bool, String> {
         let named = self.names_element() || self.browser_tab().is_some();
         match self.delivery {
+            // A whole window: macOS keys already go to its app in the background.
+            Some(KeyboardDelivery::Background) if cfg!(target_os = "macos") => Ok(named),
             Some(KeyboardDelivery::Background) => Ok(true),
             Some(KeyboardDelivery::Focus) if named => Err(
                 "Nothing was sent: an element or browser_tab is delivered in the background only; drop delivery or pass delivery=\"background\".".to_string(),
@@ -7438,6 +7548,10 @@ impl ComputerUseLinux {
     /// `COMPUTER_USE_LINUX_FORCE_YDOTOOL_KEYBOARD=1` opts out;
     /// `COMPUTER_USE_LINUX_FORCE_XDOTOOL_KEYBOARD=1` forces it on.
     fn should_prefer_xdotool_keyboard(&self) -> bool {
+        // macOS runs the xdotool command lines as CGEvents (`macos::input`).
+        if cfg!(target_os = "macos") {
+            return true;
+        }
         prefer_xdotool_keyboard(
             env_flag_enabled("COMPUTER_USE_LINUX_FORCE_YDOTOOL_KEYBOARD"),
             env_flag_enabled("COMPUTER_USE_LINUX_FORCE_XDOTOOL_KEYBOARD"),
@@ -7472,6 +7586,9 @@ impl ComputerUseLinux {
     }
 
     fn should_prefer_xdotool_pointer(&self) -> bool {
+        if cfg!(target_os = "macos") {
+            return true;
+        }
         crate::diagnostics::hydrate_session_bus_env();
         prefer_xdotool_pointer(
             env_flag_enabled("COMPUTER_USE_LINUX_FORCE_YDOTOOL_POINTER"),
@@ -15152,6 +15269,7 @@ struct KeyboardCommandResult {
 }
 
 enum XdotoolAttempt {
+    #[cfg_attr(target_os = "macos", allow(dead_code))]
     Unavailable,
     Finished(std::result::Result<Output, String>),
 }
@@ -15160,6 +15278,31 @@ async fn run_xdotool(program: &Path, args: &[String]) -> XdotoolAttempt {
     run_xdotool_with_timeout(program, args, INPUT_COMMAND_TIMEOUT).await
 }
 
+/// macOS: the same xdotool command line, run as CGEvents in-process
+/// (`macos::input`), always in the background, so every X11 input path
+/// works unchanged.
+#[cfg(target_os = "macos")]
+async fn run_xdotool_with_timeout(
+    _program: &Path,
+    args: &[String],
+    command_timeout: Duration,
+) -> XdotoolAttempt {
+    use std::os::unix::process::ExitStatusExt;
+    let args = args.to_vec();
+    let run = tokio::task::spawn_blocking(move || crate::macos::input::run(&args));
+    XdotoolAttempt::Finished(match timeout(command_timeout, run).await {
+        Ok(Ok(Ok(()))) => Ok(Output {
+            status: std::process::ExitStatus::from_raw(0),
+            stdout: Vec::new(),
+            stderr: Vec::new(),
+        }),
+        Ok(Ok(Err(error))) => Err(error),
+        Ok(Err(error)) => Err(format!("input task failed: {error}")),
+        Err(_) => Err(format!("input did not finish within {command_timeout:?}")),
+    })
+}
+
+#[cfg(not(target_os = "macos"))]
 async fn run_xdotool_with_timeout(
     program: &Path,
     args: &[String],
@@ -15233,6 +15376,12 @@ where
     F: FnOnce() -> Fut,
     Fut: Future<Output = std::result::Result<Output, String>>,
 {
+    // macOS types Unicode key events, independent of any XKB layout.
+    if cfg!(target_os = "macos") {
+        let result =
+            run_xdotool_or_fallback_with_timeout(program, args, command_timeout, fallback).await?;
+        return Ok((result, None));
+    }
     let guard = tokio::task::spawn_blocking(crate::x11_display::X11TypingGuard::start)
         .await
         .map_err(|error| format!("{error}"))
@@ -15995,6 +16144,21 @@ fn keycode_for_ascii(value: char) -> Option<u16> {
     }
 }
 
+/// macOS: the running Dock apps, with the bundle id as the command.
+#[cfg(target_os = "macos")]
+fn list_process_apps() -> Vec<AppCandidate> {
+    crate::macos::ax_tree::running_apps()
+        .into_iter()
+        .take(50)
+        .map(|app| AppCandidate {
+            name: app.name,
+            pid: app.pid,
+            command: app.bundle_id.unwrap_or_default(),
+        })
+        .collect()
+}
+
+#[cfg(not(target_os = "macos"))]
 fn list_process_apps() -> Vec<AppCandidate> {
     let output = Command::new("ps")
         .args(["-eo", "pid=,comm=,args="])
@@ -16014,6 +16178,7 @@ fn list_process_apps() -> Vec<AppCandidate> {
         .collect()
 }
 
+#[cfg_attr(target_os = "macos", allow(dead_code))]
 fn parse_process_line(line: &str) -> Option<AppCandidate> {
     let trimmed = line.trim();
     let mut parts = trimmed.splitn(3, char::is_whitespace);
@@ -16023,6 +16188,7 @@ fn parse_process_line(line: &str) -> Option<AppCandidate> {
     Some(AppCandidate { name, pid, command })
 }
 
+#[cfg_attr(target_os = "macos", allow(dead_code))]
 fn looks_like_desktop_app(name: &str, command: &str) -> bool {
     let haystack = format!("{name} {command}").to_ascii_lowercase();
     [
@@ -16046,7 +16212,8 @@ fn looks_like_desktop_app(name: &str, command: &str) -> bool {
     .any(|needle| haystack.contains(needle))
 }
 
-#[cfg(test)]
+// Exercises the Linux AT-SPI, diagnostics and input backends.
+#[cfg(all(test, target_os = "linux"))]
 mod tests {
     use super::*;
     use crate::atspi_tree::{AccessibilityAction, Bounds};
@@ -22808,7 +22975,8 @@ esac
     }
 }
 
-#[cfg(test)]
+// Exercises the Linux AT-SPI, diagnostics and input backends.
+#[cfg(all(test, target_os = "linux"))]
 mod app_state_pid_scope_tests {
     use super::*;
     use crate::test_sockets::PrivateBus;
@@ -25969,7 +26137,8 @@ mod node_target_scope_tests {
     }
 }
 
-#[cfg(test)]
+// Exercises the Linux AT-SPI, diagnostics and input backends.
+#[cfg(all(test, target_os = "linux"))]
 mod post_action_capture_tests {
     use super::*;
     use std::os::unix::fs::PermissionsExt;
@@ -26995,7 +27164,7 @@ echo "0x00000007 0 0 0 0 $size fixture.Fixture host Fixture"
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, target_os = "linux"))]
 mod screenshot_file_tests {
     use super::*;
     use std::os::unix::fs::PermissionsExt;
@@ -28795,7 +28964,8 @@ mod snapshot_handle_tests {
     }
 }
 
-#[cfg(test)]
+// Exercises the Linux AT-SPI, diagnostics and input backends.
+#[cfg(all(test, target_os = "linux"))]
 mod type_text_atspi_fallback_tests {
     use super::*;
     use crate::atspi_tree_impl::insert_fixture::{

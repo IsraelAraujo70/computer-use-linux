@@ -1,4 +1,6 @@
 // SPDX-License-Identifier: MIT
+// Drives Linux desktop fixtures (AT-SPI, tmux, GNOME, Hyprland).
+#![cfg(target_os = "linux")]
 
 #[test]
 fn hyprland_background_mode_never_focuses_the_target() {

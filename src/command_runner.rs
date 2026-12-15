@@ -204,6 +204,7 @@ async fn output_with_input(
     supervise_child(child, action, timeout, input, MAX_COMMAND_OUTPUT_BYTES).await
 }
 
+#[cfg_attr(target_os = "macos", allow(dead_code))]
 pub(crate) async fn output_child(child: Child, action: &str, timeout: Duration) -> Result<Output> {
     supervise_child(child, action, timeout, None, MAX_COMMAND_OUTPUT_BYTES).await
 }
@@ -599,6 +600,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(target_os = "linux")]
     fn blocking_spawn_waits_out_a_transient_text_file_busy() {
         let (script, writer) = busy_script("std");
         let direct = StdCommand::new(&script.0).spawn();
@@ -633,6 +635,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(target_os = "linux")]
     fn persistent_text_file_busy_is_still_reported() {
         let (script, writer) = busy_script("persistent");
         let started = Instant::now();

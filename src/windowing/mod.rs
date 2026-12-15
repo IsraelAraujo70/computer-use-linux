@@ -55,6 +55,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(target_os = "linux")]
     fn registry_keeps_stable_backend_order() {
         let ids = descriptors()
             .iter()

@@ -2780,21 +2780,25 @@ mod transaction_tests {
     }
 
     #[tokio::test]
+    #[cfg(target_os = "linux")]
     async fn transaction_times_out_and_cleans_up_when_load_script_never_replies() {
         assert_transaction_timeout_cleans_up(FakeKwinBehavior::HangLoad).await;
     }
 
     #[tokio::test]
+    #[cfg(target_os = "linux")]
     async fn transaction_times_out_and_cleans_up_when_start_never_replies() {
         assert_transaction_timeout_cleans_up(FakeKwinBehavior::HangStart).await;
     }
 
     #[tokio::test]
+    #[cfg(target_os = "linux")]
     async fn transaction_times_out_and_cleans_up_when_callback_never_arrives() {
         assert_transaction_timeout_cleans_up(FakeKwinBehavior::NoCallback).await;
     }
 
     #[tokio::test]
+    #[cfg(target_os = "linux")]
     async fn duplicate_callback_path_fails_without_disturbing_its_owner() {
         let bus = PrivateBus::start("cul-kwin-bus");
         let load_calls = Arc::new(AtomicUsize::new(0));

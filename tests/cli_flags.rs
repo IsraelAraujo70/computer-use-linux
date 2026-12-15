@@ -7,6 +7,8 @@
 //! directories. A call to any stand-in, or a file written in the sandbox,
 //! counts as a side effect. With no compositor behind WAYLAND_DISPLAY, the
 //! indicator can never show anything on screen.
+// The helper checks run only on Linux, where the indicator exists.
+#![cfg_attr(not(target_os = "linux"), allow(dead_code))]
 use std::{
     fs,
     os::unix::fs::PermissionsExt,
@@ -348,6 +350,8 @@ fn check_helper(
     (!check(&output) || !effects.is_empty()).then(|| describe(&shown, &output, &effects))
 }
 
+// The indicator helper only exists on Linux.
+#[cfg(target_os = "linux")]
 #[test]
 fn helper_binaries_print_help_without_side_effects() {
     let mut cases: Vec<(&str, Vec<&str>, Vec<String>)> = Vec::new();
@@ -393,6 +397,8 @@ fn helper_binaries_print_help_without_side_effects() {
     assert!(failures.is_empty(), "{}", failures.join("\n\n"));
 }
 
+// The indicator helper only exists on Linux.
+#[cfg(target_os = "linux")]
 #[test]
 fn helper_binaries_refuse_bad_command_lines_with_status_2_and_no_side_effects() {
     let mut cases: Vec<(&str, Vec<&str>)> = vec![

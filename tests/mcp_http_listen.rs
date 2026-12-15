@@ -20,7 +20,14 @@ impl Hermetic {
             .duration_since(std::time::UNIX_EPOCH)
             .unwrap()
             .as_nanos();
-        let dir = std::env::temp_dir().join(format!("cul-http-{}-{nanos}", std::process::id()));
+        // macOS clocks tick in microseconds, so parallel tests can share
+        // `nanos`; the counter keeps their directories apart.
+        static NEXT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+        let sequence = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let dir = std::env::temp_dir().join(format!(
+            "cul-http-{}-{nanos}-{sequence}",
+            std::process::id()
+        ));
         std::fs::create_dir(&dir).unwrap();
         std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700)).unwrap();
         for program in [

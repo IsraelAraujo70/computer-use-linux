@@ -4061,6 +4061,7 @@ mod tests {
     }
 
     #[tokio::test]
+    #[cfg(target_os = "linux")]
     async fn only_a_running_bus_can_report_the_remote_desktop_portal_missing() {
         struct ScreenCastOnly;
         #[zbus::interface(name = "org.freedesktop.portal.ScreenCast")]
@@ -4134,6 +4135,7 @@ mod tests {
     }
 
     #[tokio::test]
+    #[cfg(target_os = "linux")]
     async fn portal_response_codes_separate_a_cancellation_from_a_portal_that_fails() {
         struct FakeRemoteDesktop(Arc<std::sync::atomic::AtomicU32>);
         #[zbus::interface(name = "org.freedesktop.portal.RemoteDesktop")]

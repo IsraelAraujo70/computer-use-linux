@@ -889,6 +889,7 @@ mod tests {
     }
 
     #[tokio::test]
+    #[cfg(target_os = "linux")]
     async fn captures_wait_only_while_the_overlay_was_on_screen() {
         assert!(
             hold_with_reply("empty", CAPTURE_REPLY_EMPTY, false)
@@ -925,6 +926,7 @@ mod tests {
     }
 
     #[tokio::test]
+    #[cfg(target_os = "linux")]
     async fn capture_release_unlocks_an_inherited_descriptor() {
         let dir = scratch_dir("inherited-lock");
         let socket = dir.join(SOCKET_NAME);
@@ -938,6 +940,7 @@ mod tests {
     }
 
     #[tokio::test]
+    #[cfg(target_os = "linux")]
     async fn captures_fail_while_a_stalled_overlay_cannot_be_told_to_hide() {
         let dir = scratch_dir("stalled");
         let socket = dir.join(SOCKET_NAME);
@@ -979,6 +982,7 @@ mod tests {
     }
 
     #[tokio::test]
+    #[cfg(target_os = "linux")]
     async fn set_values_are_masked_even_when_the_cached_role_was_public() {
         let dir = scratch_dir("set-value-mask");
         let socket = dir.join(SOCKET_NAME);
@@ -1020,6 +1024,7 @@ mod tests {
     }
 
     #[tokio::test]
+    #[cfg(target_os = "linux")]
     async fn captures_fail_when_the_capture_lock_cannot_be_taken() {
         let dir = scratch_dir("unavailable-lock");
         let socket = dir.join(SOCKET_NAME);
@@ -1035,6 +1040,7 @@ mod tests {
     }
 
     #[tokio::test]
+    #[cfg(target_os = "linux")]
     async fn captures_fail_without_a_client_socket_in_a_live_runtime() {
         let dir = scratch_dir("no-client-socket");
         let socket = dir.join(SOCKET_NAME);
@@ -1046,6 +1052,7 @@ mod tests {
     }
 
     #[tokio::test]
+    #[cfg(target_os = "linux")]
     async fn concurrent_captures_do_not_consume_each_others_replies() {
         let dir = scratch_dir("concurrent");
         let socket = dir.join(SOCKET_NAME);
@@ -1082,6 +1089,7 @@ mod tests {
     }
 
     #[tokio::test]
+    #[cfg(target_os = "linux")]
     async fn disabled_servers_still_hold_captures() {
         let dir = scratch_dir("disabled");
         let socket = dir.join(SOCKET_NAME);
@@ -1122,6 +1130,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(target_os = "linux")]
     fn overlays_can_answer_the_client_socket() {
         let dir = scratch_dir("answer");
         let overlay_path = dir.join(SOCKET_NAME);

@@ -5,12 +5,16 @@ use crate::windowing::types::WindowInfo;
 use anyhow::{anyhow, Result};
 use std::future::Future;
 
+#[cfg(target_os = "macos")]
+use crate::windowing::backends::mac;
 pub use cosmic::COSMIC_WAYLAND_BACKEND;
 pub use gnome::{GNOME_SHELL_EXTENSION_BACKEND, GNOME_SHELL_INTROSPECT_BACKEND};
 pub use hyprland::HYPRLAND_BACKEND;
 pub use i3::I3_BACKEND;
 pub use kwin::KWIN_BACKEND;
 pub use labwc::LABWC_BACKEND;
+#[cfg(target_os = "macos")]
+pub use mac::MAC_BACKEND;
 pub use niri::NIRI_BACKEND;
 pub use umbriel::UMBRIEL_BACKEND;
 pub use wlr_foreign_toplevel::WLR_FOREIGN_TOPLEVEL_BACKEND;
@@ -41,6 +45,7 @@ pub struct BackendProbe {
 }
 
 #[derive(Debug, Clone, Copy)]
+#[cfg_attr(target_os = "macos", allow(dead_code))]
 enum BackendKind {
     GnomeExtension,
     GnomeIntrospect,
@@ -53,8 +58,15 @@ enum BackendKind {
     Labwc,
     WlrForeignToplevel,
     X11,
+    #[cfg(target_os = "macos")]
+    Mac,
 }
 
+/// macOS has one window list: the window server's.
+#[cfg(target_os = "macos")]
+const BACKEND_ORDER: &[BackendKind] = &[BackendKind::Mac];
+
+#[cfg(not(target_os = "macos"))]
 const BACKEND_ORDER: &[BackendKind] = &[
     BackendKind::GnomeExtension,
     BackendKind::GnomeIntrospect,
@@ -148,6 +160,14 @@ const DESCRIPTORS: &[BackendDescriptor] = &[
         failure_label: "X11/EWMH",
         list_note: "Window list came from X11/EWMH (wmctrl). Terminal windows may include best-effort PTY and active-process context when the process tree is readable.",
         missing_hint: "On other X11 window managers (Cinnamon, MATE, Xfce, Openbox, etc.), ensure wmctrl and xprop are installed.",
+        can_exact_focus: true,
+    },
+    #[cfg(target_os = "macos")]
+    BackendDescriptor {
+        id: MAC_BACKEND,
+        failure_label: "macOS window server",
+        list_note: "Window list came from the macOS window server (CGWindowList), frontmost first; window_id is the CGWindowID. Titles need Screen Recording. focused is the agent's window (activate_window selects it in the background), not the user's.",
+        missing_hint: "Grant Screen Recording to this binary so the window server lists window titles.",
         can_exact_focus: true,
     },
 ];
@@ -283,6 +303,8 @@ async fn list_windows_for(backend: BackendKind) -> Result<Vec<WindowInfo>> {
         BackendKind::Labwc => labwc::list_windows().await,
         BackendKind::WlrForeignToplevel => wlr_foreign_toplevel::list_windows().await,
         BackendKind::X11 => x11::list_windows().await,
+        #[cfg(target_os = "macos")]
+        BackendKind::Mac => mac::list_windows().await,
     }
 }
 
@@ -301,6 +323,8 @@ pub async fn activate_window(window: &WindowInfo) -> Result<()> {
         LABWC_BACKEND => labwc::activate(window).await,
         WLR_FOREIGN_TOPLEVEL_BACKEND => wlr_foreign_toplevel::activate(window).await,
         X11_BACKEND => x11::activate_window(window.window_id).await,
+        #[cfg(target_os = "macos")]
+        MAC_BACKEND => mac::activate_window(window).await,
         backend => Err(anyhow!(
             "Unsupported window backend for activation: {backend}"
         )),
@@ -320,6 +344,8 @@ pub async fn focused_window_for_backend(backend: &str) -> Result<Option<WindowIn
         LABWC_BACKEND => return labwc::focused_window().await,
         WLR_FOREIGN_TOPLEVEL_BACKEND => return wlr_foreign_toplevel::focused_window().await,
         X11_BACKEND => x11::list_windows_for_exact_focus().await?,
+        #[cfg(target_os = "macos")]
+        MAC_BACKEND => mac::list_windows().await?,
         backend => {
             return Err(anyhow!(
                 "Unsupported window backend for focus query: {backend}"
@@ -335,6 +361,8 @@ pub async fn move_window(window: &WindowInfo, x: i32, y: i32) -> Result<String> 
             gnome::move_extension_window(window.window_id, x, y).await
         }
         X11_BACKEND => x11::move_window(window.window_id, x, y).await,
+        #[cfg(target_os = "macos")]
+        MAC_BACKEND => mac::move_window(window, x, y).await,
         backend => Err(anyhow!(
             "Window backend {backend} cannot move windows; move_window needs the computer-use-linux GNOME Shell extension or a generic X11/EWMH session."
         )),
@@ -347,6 +375,8 @@ pub async fn resize_window(window: &WindowInfo, width: i32, height: i32) -> Resu
             gnome::resize_extension_window(window.window_id, width, height).await
         }
         X11_BACKEND => x11::resize_window(window.window_id, width, height).await,
+        #[cfg(target_os = "macos")]
+        MAC_BACKEND => mac::resize_window(window, width, height).await,
         backend => Err(anyhow!(
             "Window backend {backend} cannot resize windows; resize_window needs the computer-use-linux GNOME Shell extension or a generic X11/EWMH session."
         )),
@@ -357,6 +387,12 @@ pub async fn focused_window_override() -> Option<WindowInfo> {
     cosmic::focused_window().await.ok().flatten()
 }
 
+#[cfg(target_os = "macos")]
+pub fn probe_backends() -> Vec<BackendProbe> {
+    vec![mac::probe()]
+}
+
+#[cfg(not(target_os = "macos"))]
 pub fn probe_backends() -> Vec<BackendProbe> {
     vec![
         gnome::probe_extension(),
@@ -387,6 +423,8 @@ impl BackendKind {
             BackendKind::Labwc => LABWC_BACKEND,
             BackendKind::WlrForeignToplevel => WLR_FOREIGN_TOPLEVEL_BACKEND,
             BackendKind::X11 => X11_BACKEND,
+            #[cfg(target_os = "macos")]
+            BackendKind::Mac => MAC_BACKEND,
         }
     }
 
@@ -491,6 +529,7 @@ mod tests {
     }
 
     #[tokio::test]
+    #[cfg(target_os = "linux")]
     async fn a_listing_names_the_backends_that_failed_before_one_answered() {
         let listing = first_answer(
             |backend| {
@@ -517,6 +556,7 @@ mod tests {
     }
 
     #[tokio::test]
+    #[cfg(target_os = "linux")]
     async fn an_exact_focus_x11_list_that_fails_after_introspect_answers_is_an_x11_failure() {
         let cases = [
             (

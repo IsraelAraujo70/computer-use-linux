@@ -2,6 +2,8 @@
 //! delivery="background" for type_text and press_key, against real fixtures:
 //! a GTK app over AT-SPI, tmux and GNU screen, and a headless Chrome over
 //! DevTools. See scripts/background_input_test.py.
+// Drives Linux desktop fixtures (AT-SPI, tmux, GNOME, Hyprland).
+#![cfg(target_os = "linux")]
 
 fn run(mode: &str) {
     let status = std::process::Command::new("/usr/bin/python3")

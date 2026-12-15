@@ -184,6 +184,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(target_os = "linux")]
     fn identifies_the_connected_peer_without_environment_guessing() {
         let (client, _server) = std::os::unix::net::UnixStream::pair().unwrap();
         assert_eq!(peer_pid(client.as_raw_fd()).unwrap(), std::process::id());

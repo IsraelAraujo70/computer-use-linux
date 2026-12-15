@@ -683,6 +683,7 @@ mod tests {
     }
 
     #[tokio::test]
+    #[cfg(target_os = "linux")]
     async fn system_migration_keeps_reload_warning_until_shell_changes_loaded_path() {
         let bus = crate::test_sockets::PrivateBus::start("cul-ext-bus");
         let user_dir = TestExtensionDirectory::new();

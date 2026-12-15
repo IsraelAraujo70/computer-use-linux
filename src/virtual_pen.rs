@@ -3103,6 +3103,7 @@ mod tests {
     }
 
     #[tokio::test]
+    #[cfg(target_os = "linux")]
     async fn kwin_environ_reads_wrapper_parent_when_kwin_is_non_dumpable() {
         use std::io::{BufRead, BufReader};
         use std::os::unix::process::CommandExt;
@@ -3170,6 +3171,7 @@ time.sleep(30)
     }
 
     #[tokio::test]
+    #[cfg(target_os = "linux")]
     async fn kwin_environ_refuses_non_wrapper_parent_and_reads_xwayland_child() {
         use std::io::{BufRead, BufReader};
         use std::os::unix::process::CommandExt;
@@ -3278,6 +3280,7 @@ time.sleep(30)
     }
 
     #[tokio::test]
+    #[cfg(target_os = "linux")]
     async fn kwin_environ_proc_fixture_covers_hidepid_nixos_and_ppid_mismatch() {
         use std::os::unix::fs::PermissionsExt;
 
@@ -3613,6 +3616,7 @@ time.sleep(30)
     }
 
     #[tokio::test]
+    #[cfg(target_os = "linux")]
     async fn kwin_emulate_tablet_blocker_reads_systemd_service_over_dbus() {
         use std::os::unix::fs::PermissionsExt;
 

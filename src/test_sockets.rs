@@ -243,6 +243,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(target_os = "linux")]
     fn a_private_bus_keeps_its_socket_in_its_dir_and_removes_both() {
         use std::os::unix::fs::FileTypeExt;
 

@@ -1,4 +1,6 @@
 // SPDX-License-Identifier: MIT
+// Drives Linux desktop fixtures (AT-SPI, tmux, GNOME, Hyprland).
+#![cfg(target_os = "linux")]
 
 #[test]
 fn app_state_refuses_unfocused_target_before_capture() {

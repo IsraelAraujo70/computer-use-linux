@@ -6,6 +6,8 @@
 //! PATH, and a private D-Bus daemon where a fake GNOME Shell serves the
 //! extension's window list. Nothing reaches the desktop session running the
 //! tests.
+// Drives Linux desktop fixtures (AT-SPI, tmux, GNOME, Hyprland).
+#![cfg(target_os = "linux")]
 use std::{
     collections::HashMap,
     fs,

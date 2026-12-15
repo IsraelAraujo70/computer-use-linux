@@ -447,6 +447,9 @@ pub async fn capture_screenshot_raw() -> Result<RawScreenshotCapture> {
 }
 
 async fn capture_screenshot_raw_unrecorded() -> Result<RawScreenshotCapture> {
+    if cfg!(target_os = "macos") {
+        return macos_capture().await;
+    }
     hydrate_session_bus_env();
 
     // Explicit override: use exactly the requested backend, no fallback. Lets
@@ -528,6 +531,16 @@ async fn capture_screenshot_raw_unrecorded() -> Result<RawScreenshotCapture> {
          native X11 screenshot failed: {x11_error:#}; \
          gnome-screenshot fallback failed: {cli_error:#}"
     ))
+}
+
+#[cfg(target_os = "macos")]
+async fn macos_capture() -> Result<RawScreenshotCapture> {
+    crate::macos::screenshot::capture().await
+}
+
+#[cfg(not(target_os = "macos"))]
+async fn macos_capture() -> Result<RawScreenshotCapture> {
+    unreachable!("macOS capture on another OS")
 }
 
 /// Whether grim is tried ahead of the DBus routes: a Wayland session on a
@@ -1731,6 +1744,7 @@ mod tests {
 
     #[tokio::test]
     #[allow(clippy::await_holding_lock)] // current-thread test: other env tests wait on the lock.
+    #[cfg(target_os = "linux")]
     async fn screenshot_prefers_pixelflux_when_configured() {
         let _guard = crate::pixelflux::TEST_ENV_LOCK
             .lock()

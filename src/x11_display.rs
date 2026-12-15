@@ -764,6 +764,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(target_os = "linux")]
     fn unix_connect_fails_promptly_when_listen_queue_is_full() {
         use std::os::unix::net::UnixListener;
         let path = crate::test_sockets::socket_fixture(

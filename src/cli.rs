@@ -103,6 +103,16 @@ const SUBCOMMANDS: &[Subcommand] = &[
         details: "Uses the first window backend that works in this session. Reads state only.",
         hidden: false,
     },
+    #[cfg(target_os = "macos")]
+    Subcommand {
+        name: "cursor-overlay",
+        arguments: "",
+        required: 0,
+        allowed: 0,
+        summary: "Show the agent's cursor overlay (macOS LaunchAgent).",
+        details: "Runs a click-through overlay that draws where the background agent acts; scripts/macos-launchagent.sh starts it.",
+        hidden: true,
+    },
     Subcommand {
         name: crate::niri_clipboard::CLIPBOARD_RESTORE_SUBCOMMAND,
         arguments: "",
@@ -344,6 +354,8 @@ pub(crate) async fn run_from_env() -> Result<()> {
 
     match subcommand.name {
         "mcp" => server::serve_mcp(listen).await,
+        #[cfg(target_os = "macos")]
+        "cursor-overlay" => crate::macos::cursor::run_overlay(),
         "guard-accessibility" => crate::accessibility_guard::run().await,
         "doctor" => {
             let report = diagnostics::doctor_report();
