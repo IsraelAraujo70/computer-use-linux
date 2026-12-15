@@ -14,7 +14,8 @@
 #   remote: ssh mac nc -U $SOCK
 #
 # Usage: scripts/macos-launchagent.sh [path-to-built-binary]
-#   SIGN_IDENTITY / SIGN_KEYCHAIN / BUNDLE_ID override the signing defaults.
+#   SIGN_IDENTITY / SIGN_KEYCHAIN / BUNDLE_ID override the signing defaults;
+#   KC_PASS_FILE names a file holding the signing keychain's password.
 set -eu
 
 SRC=${1:-target/release/computer-use-linux}
@@ -27,13 +28,23 @@ SOCK_DIR=$HOME/.local/state/computer-use-mac
 SOCK=$SOCK_DIR/mcp.sock
 PLIST=$HOME/Library/LaunchAgents/$LABEL.plist
 
+KC_PASS_FILE=${KC_PASS_FILE:-$HOME/.config/cul-signing/kc.pass}
+
 mkdir -p "$(dirname "$BIN")" "$SOCK_DIR"
 chmod 700 "$SOCK_DIR"
-cp "$SRC" "$BIN"
-if [ -f "$HOME/.config/cul-signing/kc.pass" ]; then
-  security unlock-keychain -p "$(cat "$HOME/.config/cul-signing/kc.pass")" "$SIGN_KEYCHAIN"
+# Sign a copy, then move it into place: a failed signature never replaces
+# the working binary, and the new file gets a new inode. Overwriting a signed
+# binary in place leaves the kernel's cached signature stale, and every later
+# exec of it is killed (SIGKILL) before it runs.
+NEW="$BIN.new.$$"
+trap 'rm -f "$NEW"' EXIT
+cp "$SRC" "$NEW"
+if [ -f "$KC_PASS_FILE" ]; then
+  security unlock-keychain -p "$(cat "$KC_PASS_FILE")" "$SIGN_KEYCHAIN" ||
+    echo "warning: $KC_PASS_FILE did not unlock $SIGN_KEYCHAIN; codesign may ask for its password" >&2
 fi
-codesign -f -s "$SIGN_IDENTITY" --keychain "$SIGN_KEYCHAIN" -i "$BUNDLE_ID" "$BIN"
+codesign -f -s "$SIGN_IDENTITY" --keychain "$SIGN_KEYCHAIN" -i "$BUNDLE_ID" "$NEW"
+mv -f "$NEW" "$BIN"
 
 cat > "$PLIST" <<EOF
 <?xml version="1.0" encoding="UTF-8"?>
