@@ -5,5 +5,6 @@
 pub(crate) mod ax_tree;
 pub(crate) mod cursor;
 pub(crate) mod diagnostics;
+pub(crate) mod focus_guard;
 pub(crate) mod input;
 pub(crate) mod screenshot;

@@ -11,6 +11,7 @@ use anyhow::{Context, Result};
 use std::{
     os::unix::net::UnixDatagram,
     path::PathBuf,
+    sync::OnceLock,
     time::{Duration, Instant},
 };
 
@@ -29,10 +30,14 @@ fn socket_path() -> PathBuf {
 /// Shows the agent's cursor at a global point (top-left origin, points).
 /// Best effort: never blocks and never fails the action.
 pub(crate) fn show(x: f64, y: f64, kind: Kind) {
-    let Ok(socket) = UnixDatagram::unbound() else {
+    static SOCKET: OnceLock<Option<UnixDatagram>> = OnceLock::new();
+    let Some(socket) = SOCKET.get_or_init(|| {
+        let socket = UnixDatagram::unbound().ok()?;
+        socket.set_nonblocking(true).ok()?;
+        Some(socket)
+    }) else {
         return;
     };
-    let _ = socket.set_nonblocking(true);
     let tag = if kind == Kind::Click { "c" } else { "m" };
     let _ = socket.send_to(format!("{x} {y} {tag}").as_bytes(), socket_path());
 }

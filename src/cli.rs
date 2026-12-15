@@ -347,12 +347,15 @@ pub(crate) async fn run_from_env() -> Result<()> {
         None
     };
     // The clipboard helper must use the exact Wayland display inherited
-    // from the capture process. It needs no desktop discovery.
-    if subcommand.name != crate::niri_clipboard::CLIPBOARD_RESTORE_SUBCOMMAND {
+    // from the capture process. It needs no desktop discovery. macOS has no
+    // D-Bus/systemd session bus to hydrate.
+    if !cfg!(target_os = "macos")
+        && subcommand.name != crate::niri_clipboard::CLIPBOARD_RESTORE_SUBCOMMAND
+    {
         diagnostics::hydrate_session_bus_env();
     }
 
-    match subcommand.name {
+    let result = match subcommand.name {
         "mcp" => server::serve_mcp(listen).await,
         #[cfg(target_os = "macos")]
         "cursor-overlay" => crate::macos::cursor::run_overlay(),
@@ -483,7 +486,10 @@ pub(crate) async fn run_from_env() -> Result<()> {
             Ok(())
         }
         name => anyhow::bail!("subcommand '{name}' has no handler"),
-    }
+    };
+    #[cfg(target_os = "macos")]
+    crate::macos::ax_tree::shutdown_focus_guard();
+    result
 }
 
 fn abs_test_report(

@@ -35,12 +35,14 @@ pub(crate) fn run(args: &[String]) -> Result<(), String> {
     let target = ax_tree::target_pid()
         .ok_or("no target app: call get_app_state with app_name_or_bundle_identifier (or pid), or act on an element first; input never goes to the user's frontmost app by default")?;
     ax_tree::ensure_actionable(target).map_err(|error| format!("{error:#}"))?;
-    eprintln!(
-        "input: {} -> target pid {target}, frontmost pid {:?}",
-        args.first().map(String::as_str).unwrap_or_default(),
-        ax_tree::frontmost_pid()
-    );
-    ax_tree::keep_user_focus(target, || run_commands(args, target))
+    ax_tree::keep_user_focus(target, || {
+        eprintln!(
+            "input: {} -> target pid {target}, frontmost pid {:?}",
+            args.first().map(String::as_str).unwrap_or_default(),
+            ax_tree::active_user_pid()
+        );
+        run_commands(args, target)
+    })
 }
 
 fn run_commands(args: &[String], target: u32) -> Result<(), String> {

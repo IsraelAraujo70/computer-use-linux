@@ -2274,7 +2274,11 @@ impl ComputerUseLinux {
                 }
             };
             owner_target = focus_owner_target(focus.as_ref(), params.pid, params.window_id);
-            tokio::time::sleep(Duration::from_millis(120)).await;
+            // macOS background activation sets TARGET_PID/AXMain synchronously
+            // without raising a window or relying on pointer stacking order.
+            if !cfg!(target_os = "macos") {
+                tokio::time::sleep(Duration::from_millis(120)).await;
+            }
             // Window-relative coordinates: translate by the window's top-left so
             // the agent can click the pixel it saw in a window-cropped screenshot.
             if params.relative == Some(true) {
@@ -3058,7 +3062,11 @@ impl ComputerUseLinux {
                 }
             };
             owner_target = focus_owner_target(focus.as_ref(), params.pid, params.window_id);
-            tokio::time::sleep(Duration::from_millis(120)).await;
+            // macOS background activation sets TARGET_PID/AXMain synchronously
+            // without raising a window or relying on pointer stacking order.
+            if !cfg!(target_os = "macos") {
+                tokio::time::sleep(Duration::from_millis(120)).await;
+            }
             if params.relative == Some(true) {
                 let Some(focus) = focus.as_ref() else {
                     return Json(ActionOutput {
@@ -5281,6 +5289,8 @@ pub async fn serve_mcp(listen: Option<crate::http_listen::ListenConfig>) -> Resu
         let served = crate::http_listen::serve_http(server, config).await;
         crate::agent_seat::shutdown();
         crate::virtual_pen::shutdown();
+        #[cfg(target_os = "macos")]
+        crate::macos::ax_tree::shutdown_focus_guard();
         let signal = served?;
         tree_spiller.remove_current();
         std::process::exit(128 + signal);
@@ -5299,6 +5309,8 @@ pub async fn serve_mcp(listen: Option<crate::http_listen::ListenConfig>) -> Resu
             tree_spiller.remove_current();
             crate::agent_seat::shutdown();
             crate::virtual_pen::shutdown();
+            #[cfg(target_os = "macos")]
+            crate::macos::ax_tree::shutdown_focus_guard();
             result?;
             return Ok(());
         }
@@ -5308,6 +5320,8 @@ pub async fn serve_mcp(listen: Option<crate::http_listen::ListenConfig>) -> Resu
     tree_spiller.remove_current();
     crate::agent_seat::shutdown();
     crate::virtual_pen::shutdown();
+    #[cfg(target_os = "macos")]
+    crate::macos::ax_tree::shutdown_focus_guard();
     // Exit now: returning would wait forever for the stdin reader thread.
     std::process::exit(128 + signal);
 }
@@ -7446,6 +7460,9 @@ fn editable_text_action_result(
 
 impl ComputerUseLinux {
     fn is_wayland_session(&self) -> bool {
+        if cfg!(target_os = "macos") {
+            return false;
+        }
         crate::diagnostics::hydrate_session_bus_env();
         let session_type = env::var("XDG_SESSION_TYPE").ok();
         let wayland_display = env::var("WAYLAND_DISPLAY").ok();
@@ -7520,6 +7537,9 @@ impl ComputerUseLinux {
     /// Chord route for `press_key`. The portal stays preferred wherever it
     /// exists; the portal probe only runs when wtype could replace it.
     async fn chord_route(&self) -> ChordRoute {
+        if cfg!(target_os = "macos") {
+            return ChordRoute::Command;
+        }
         let prefer_portal = self.should_prefer_portal_keyboard_for_chords().await;
         let portal_pinned = self.cached_portal_keyboard_session().is_some()
             || env_flag_enabled("COMPUTER_USE_LINUX_FORCE_PORTAL_KEYBOARD");

@@ -24,7 +24,7 @@ use std::{
     ptr::NonNull,
     sync::{
         atomic::{AtomicU32, Ordering},
-        LazyLock, Mutex, Once,
+        LazyLock, Mutex, Once, OnceLock,
     },
     time::Duration,
 };
@@ -389,37 +389,52 @@ pub(crate) async fn floating_dialog_notes(target: Option<u32>) -> Vec<String> {
     .unwrap_or_default()
 }
 
-/// Runs an action on `target` and, if the front app changed meanwhile,
-/// gives the front straight back to the user's app. Some apps activate
-/// themselves or another app on certain actions (Chrome opening a `<select>`
-/// popup or a window, a Dock item opening its app); background mode must
-/// never leave the user typing into something else. The check spans about
-/// 270 ms after the action, when such activations land; a switch the user
-/// makes in exactly that span is undone too (rare, and logged).
-pub(crate) fn keep_user_focus<T>(target: u32, action: impl FnOnce() -> T) -> T {
-    let _ = target;
-    let user = frontmost_pid();
-    let result = action();
-    if let Some(user) = user {
-        for pause in [0, 40, 80, 150] {
-            std::thread::sleep(Duration::from_millis(pause));
-            let now = frontmost_pid();
-            if now.is_some() && now != Some(user) {
-                let _ = unsafe {
-                    app_element(user).set_attribute_value(
-                        &CFString::from_str("AXFrontmost"),
-                        AsRef::<CFType>::as_ref(CFBoolean::new(true)),
-                    )
-                };
-                eprintln!(
-                    "focus guard: pid {:?} took the front during an agent action; gave it back to pid {user}",
-                    now
-                );
-                break;
+static FOCUS_GUARD: OnceLock<crate::macos::focus_guard::FocusGuard> = OnceLock::new();
+
+fn focus_guard() -> &'static crate::macos::focus_guard::FocusGuard {
+    FOCUS_GUARD.get_or_init(|| {
+        crate::macos::focus_guard::FocusGuard::new(frontmost_pid, |user| {
+            let app = unsafe { AXUIElement::new_application(user as libc::pid_t) };
+            let _ = unsafe {
+                app.set_attribute_value(
+                    &CFString::from_str("AXFrontmost"),
+                    AsRef::<CFType>::as_ref(CFBoolean::new(true)),
+                )
+            };
+            if process_alive(user) {
+                crate::macos::focus_guard::RestoreOutcome::Restored
+            } else {
+                crate::macos::focus_guard::RestoreOutcome::ProcessGone
             }
-        }
+        })
+    })
+}
+
+/// Runs an action on `target` and watches asynchronously on a single
+/// background thread so that if any app takes the front during or within
+/// ~270 ms after the action, the front goes straight back to the user's app.
+/// Some apps activate themselves or another app on certain actions (Chrome
+/// opening a `<select>` popup or a window, a Dock item opening its app);
+/// background mode must never leave the user typing into something else.
+/// Consecutive actions extend the watch window from the latest action and keep
+/// the burst's initial baseline instead of sleeping on the action thread.
+pub(crate) fn keep_user_focus<T>(target: u32, action: impl FnOnce() -> T) -> T {
+    focus_guard().guard(target, action)
+}
+
+/// The user's frontmost pid held by an active focus-guard window, without
+/// issuing another AX IPC.
+pub(crate) fn active_user_pid() -> Option<u32> {
+    FOCUS_GUARD.get().and_then(|guard| guard.active_baseline())
+}
+
+/// Waits for any pending post-action focus watch to finish and joins the
+/// background thread. Call before process exit so the last action of a run
+/// stays guarded. No-op when no guarded action ran.
+pub(crate) fn shutdown_focus_guard() {
+    if let Some(guard) = FOCUS_GUARD.get() {
+        guard.shutdown();
     }
-    result
 }
 
 /// Makes `pid` the app the agent's input goes to.
@@ -1002,7 +1017,7 @@ pub(crate) async fn insert_text_into_element(
         set_target(pid);
         point_cursor_at(&element.0, crate::macos::cursor::Kind::Click);
         focus(pid, &element.0)?;
-        if let Err(reason) = crate::macos::input::type_into(pid, &text) {
+        if let Err(reason) = keep_user_focus(pid, || crate::macos::input::type_into(pid, &text)) {
             return Ok(FocusedTextInsert::EditFailed {
                 reason,
                 may_have_changed: true,
@@ -1113,16 +1128,12 @@ fn find_action(actions: &[String], wanted: &str) -> Option<usize> {
 
 /// Shows the agent's cursor at an element's center (best effort).
 fn point_cursor_at(element: &AXUIElement, kind: crate::macos::cursor::Kind) {
-    let position = ax_value(
-        &copy_attribute(element, "AXPosition"),
-        AXValueType::CGPoint,
-        CGPoint::ZERO,
-    );
-    let size = ax_value(
-        &copy_attribute(element, "AXSize"),
-        AXValueType::CGSize,
-        CGSize::ZERO,
-    );
+    let names = attribute_list(&["AXPosition", "AXSize"]);
+    let Some(values) = copy_multiple_values(element, &names, 2) else {
+        return;
+    };
+    let position = ax_value(&values[0], AXValueType::CGPoint, CGPoint::ZERO);
+    let size = ax_value(&values[1], AXValueType::CGSize, CGSize::ZERO);
     if let (Some(p), Some(s)) = (position, size) {
         crate::macos::cursor::show(p.x + s.width / 2.0, p.y + s.height / 2.0, kind);
     }
@@ -1316,21 +1327,16 @@ fn find_window(
     frame: Option<(i32, i32, u32, u32)>,
 ) -> Option<CFRetained<AXUIElement>> {
     let windows = app_windows(pid);
-    let names = attribute_names();
+    if windows.len() <= 1 {
+        return windows.into_iter().next();
+    }
+    let names = attribute_list(&["AXTitle", "AXPosition", "AXSize"]);
     let matches = |window: &AXUIElement| {
-        let Some(values) = copy_values(window, &names) else {
+        let Some(values) = copy_multiple_values(window, &names, 3) else {
             return false;
         };
-        let position = ax_value(
-            &values[Attr::Position as usize],
-            AXValueType::CGPoint,
-            CGPoint::ZERO,
-        );
-        let size = ax_value(
-            &values[Attr::Size as usize],
-            AXValueType::CGSize,
-            CGSize::ZERO,
-        );
+        let position = ax_value(&values[1], AXValueType::CGPoint, CGPoint::ZERO);
+        let size = ax_value(&values[2], AXValueType::CGSize, CGSize::ZERO);
         let same_frame = match (frame, position, size) {
             (Some((x, y, w, h)), Some(p), Some(s)) => {
                 (p.x.round() as i32, p.y.round() as i32) == (x, y)
@@ -1338,7 +1344,7 @@ fn find_window(
             }
             _ => false,
         };
-        same_frame || (title.is_some() && string(&values[Attr::Title as usize]).as_deref() == title)
+        same_frame || (title.is_some() && string(&values[0]).as_deref() == title)
     };
     windows
         .iter()
@@ -1395,12 +1401,10 @@ pub(crate) fn click_at(x: f64, y: f64, button: u32, count: u32) -> Result<String
     let pid = target_pid().ok_or("no target app: call get_app_state first")?;
     ensure_actionable(pid).map_err(|error| format!("{error:#}"))?;
     let hit = element_at(pid, x, y)?;
-    let chain = ancestors(&hit, 12);
-    let role_of =
-        |element: &AXUIElement| string(&copy_attribute(element, "AXRole")).unwrap_or_default();
-    if let Some(input) = chain.iter().find(|element| {
+    let chain = ancestors_with_roles(&hit, 12);
+    if let Some((input, role)) = chain.iter().find(|(_, role)| {
         matches!(
-            role_of(element).as_str(),
+            role.as_str(),
             "AXTextField" | "AXTextArea" | "AXSearchField" | "AXComboBox"
         )
     }) {
@@ -1411,7 +1415,7 @@ pub(crate) fn click_at(x: f64, y: f64, button: u32, count: u32) -> Result<String
             )
         };
         return match error {
-            AXError::Success => Ok(format!("focused the {} at {x},{y}", role_of(input))),
+            AXError::Success => Ok(format!("focused the {role} at {x},{y}")),
             error => Err(format!(
                 "could not focus the field at {x},{y} (AXError {})",
                 error.0
@@ -1435,12 +1439,12 @@ pub(crate) fn click_at(x: f64, y: f64, button: u32, count: u32) -> Result<String
     let pick = |action: &str| {
         chain
             .iter()
-            .find(|element| {
-                CLICK_TARGET_ROLES.contains(&role_of(element).as_str()) && has(element, action)
+            .find(|(element, role)| {
+                CLICK_TARGET_ROLES.contains(&role.as_str()) && has(element, action)
             })
-            .or_else(|| chain.iter().find(|element| has(element, action)))
+            .or_else(|| chain.iter().find(|(element, _)| has(element, action)))
     };
-    let (target, action) = match pick(wanted) {
+    let ((target, role), action) = match pick(wanted) {
         Some(target) => (target, wanted),
         // No AXOpen: a double click presses twice.
         None if wanted == "AXOpen" => (pick("AXPress").ok_or_else(|| nothing_at(x, y))?, "AXPress"),
@@ -1454,14 +1458,12 @@ pub(crate) fn click_at(x: f64, y: f64, button: u32, count: u32) -> Result<String
     for _ in 0..presses {
         perform(target, action).map_err(|error| format!("{error:#}"))?;
     }
-    let label = string(&copy_attribute(target, "AXTitle"))
-        .or_else(|| string(&copy_attribute(target, "AXDescription")))
+    let label_names = attribute_list(&["AXTitle", "AXDescription"]);
+    let label = copy_multiple_values(target, &label_names, 2)
+        .and_then(|values| string(&values[0]).or_else(|| string(&values[1])))
         .map(|name| format!(" \"{name}\""))
         .unwrap_or_default();
-    Ok(format!(
-        "{action} on the {}{label} at {x},{y}",
-        role_of(target)
-    ))
+    Ok(format!("{action} on the {role}{label} at {x},{y}"))
 }
 
 fn nothing_at(x: f64, y: f64) -> String {
@@ -1476,11 +1478,10 @@ pub(crate) fn scroll_at(x: f64, y: f64, right: f64, down: f64) -> Result<(), Str
     ensure_ready().map_err(|error| format!("{error:#}"))?;
     let pid = target_pid().ok_or("no target app: call get_app_state first")?;
     let hit = element_at(pid, x, y)?;
-    let area = ancestors(&hit, 24)
+    let area = ancestors_with_roles(&hit, 24)
         .into_iter()
-        .find(|element| {
-            string(&copy_attribute(element, "AXRole")).as_deref() == Some("AXScrollArea")
-        })
+        .find(|(_, role)| role == "AXScrollArea")
+        .map(|(element, _)| element)
         .ok_or_else(|| format!("no scrollable area at {x},{y} in the target app"))?;
     let size_of = |element: &AXUIElement| {
         ax_value(
@@ -1541,19 +1542,25 @@ fn element_at(pid: u32, x: f64, y: f64) -> Result<CFRetained<AXUIElement>, Strin
     Ok(unsafe { CFRetained::from_raw(NonNull::new_unchecked(out as *mut AXUIElement)) })
 }
 
-/// `element` and up to `limit` ancestors, nearest first.
-fn ancestors(element: &CFRetained<AXUIElement>, limit: usize) -> Vec<CFRetained<AXUIElement>> {
-    let mut chain = vec![element.clone()];
+/// `element` and up to `limit` ancestors, nearest first, each paired with its
+/// `AXRole` read once during traversal.
+fn ancestors_with_roles(
+    element: &CFRetained<AXUIElement>,
+    limit: usize,
+) -> Vec<(CFRetained<AXUIElement>, String)> {
+    let hit_role = string(&copy_attribute(element, "AXRole")).unwrap_or_default();
+    let mut chain = vec![(element.clone(), hit_role)];
     while chain.len() <= limit {
-        let Some(parent) = copy_attribute(chain.last().expect("non-empty"), "AXParent")
+        let Some(parent) = copy_attribute(&chain.last().expect("non-empty").0, "AXParent")
             .and_then(|value| value.downcast::<AXUIElement>().ok())
         else {
             break;
         };
-        if string(&copy_attribute(&parent, "AXRole")).as_deref() == Some("AXApplication") {
+        let role = string(&copy_attribute(&parent, "AXRole")).unwrap_or_default();
+        if role == "AXApplication" {
             break;
         }
-        chain.push(parent);
+        chain.push((parent, role));
     }
     chain
 }
@@ -1604,12 +1611,13 @@ enum Attr {
     Focused,
 }
 
-fn attribute_names() -> CFRetained<CFArray<CFString>> {
-    let names: Vec<CFRetained<CFString>> = ATTRIBUTES
-        .iter()
-        .map(|name| CFString::from_str(name))
-        .collect();
+fn attribute_list(names: &[&str]) -> CFRetained<CFArray<CFString>> {
+    let names: Vec<CFRetained<CFString>> = names.iter().map(|name| CFString::from_str(name)).collect();
     CFArray::from_retained_objects(&names)
+}
+
+fn attribute_names() -> CFRetained<CFArray<CFString>> {
+    attribute_list(&ATTRIBUTES)
 }
 
 /// AX arrays hold CF objects; view an untyped one as such to iterate it.
@@ -1635,6 +1643,14 @@ fn copy_values(
     element: &AXUIElement,
     names: &CFArray<CFString>,
 ) -> Option<Vec<Option<CFRetained<CFType>>>> {
+    copy_multiple_values(element, names, ATTRIBUTES.len())
+}
+
+fn copy_multiple_values(
+    element: &AXUIElement,
+    names: &CFArray<CFString>,
+    count: usize,
+) -> Option<Vec<Option<CFRetained<CFType>>>> {
     let mut out: *const CFArray = std::ptr::null();
     let error = unsafe {
         element.copy_multiple_attribute_values(
@@ -1649,7 +1665,7 @@ fn copy_values(
     let array: CFRetained<CFArray<CFType>> =
         unsafe { CFRetained::from_raw(NonNull::new_unchecked(out as *mut CFArray<CFType>)) };
     Some(
-        (0..ATTRIBUTES.len())
+        (0..count)
             .map(|at| {
                 let value: CFRetained<CFType> = array.get(at)?;
                 match value.downcast_ref::<AXValue>() {
