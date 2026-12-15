@@ -609,6 +609,41 @@ linuxserver.io's Selkies desktop images (`webtop`, `chrome`, and others) can run
 
    Its socket should appear at `/run/user/$UID/.ydotool_socket`.
 
+## macOS
+
+The same server and tools run on macOS (tested on 26.7) behind a native layer: the AX accessibility tree (roles, states and actions renamed to their AT-SPI names, same JSON tree and `snapshot_id`), CGEvent input and the window server. The Linux backends stay compiled but never answer there.
+
+**Always in the background.** The agent works in the app it last read (`get_app_state`) or acted on and never takes the user's pointer, keyboard or front app. Input without a target app is refused, never sent to the user's front app:
+- Keys go to that app's process (`CGEventPostToPid`), so they reach it while the user works in another app. Text goes in as Unicode with the ANSI key code, so it works on any keyboard layout.
+- Clicks use the element's accessibility action. Clicks by `x`/`y` act on the agent's app element under the point, even when another window covers it.
+- Scrolling moves the scroll bar. `drag` is refused, because it needs the real pointer.
+- `delivery: "background"` is accepted everywhere: every macOS route already is one. With an element, `type_text` focuses it, types, and reads the value back.
+- `activate_window` and `app mode=switch` only select the agent's window; nothing comes to the front. `app mode=launch` opens an app with `open -g`.
+- If an action makes some app take the front anyway (Chrome opening a window or a `<select>` popup), the user's app gets the front back within about 270 ms.
+- A purple agent cursor shows where the agent acts, drawn in a click-through overlay that screenshots leave out.
+- Screenshots cover every display at one pixel per point, with the agent's window drawn on top.
+
+**Safety.** `get_app_state` notes dialogs of other apps floating over the screen. The agent can read password, Touch ID and permission prompts but cannot act on them.
+
+**Install.** TCC charges Accessibility and Screen Recording to the *responsible* process. Started from a terminal or an app, that is the terminal or the app. A launchd job is its own responsible process, so the server runs as a LaunchAgent behind a Unix socket:
+
+```bash
+cargo build --release
+SIGN_IDENTITY=<codesign identity> scripts/macos-launchagent.sh   # signs a copy, moves it into place, installs both LaunchAgents
+```
+
+Grant Accessibility and Screen Recording to `~/.local/bin/computer-use-mac` once. The grant survives rebuilds while the path, the bundle id and the signing certificate stay the same, so keep the signing keychain's password (`KC_PASS_FILE`, default `~/.config/cul-signing/kc.pass`).
+
+**Connect.** A local client runs `nc -U ~/.local/state/computer-use-mac/mcp.sock` as its MCP command. A remote agent uses SSH and opens no new port, with a dedicated key restricted on the Mac in `~/.ssh/authorized_keys`:
+
+```
+command="/usr/bin/nc -U /Users/<you>/.local/state/computer-use-mac/mcp.sock",from="<agent host IP>",no-pty,no-port-forwarding,no-agent-forwarding,no-X11-forwarding,no-user-rc ssh-ed25519 AAAA… computer-use-mac
+```
+
+**Test.** `scripts/macos_smoke.py` drives a test form in a background Safari and a background Calculator over the socket (or `--bin target/release/computer-use-linux` over stdio). It fails any step after which the driven app became frontmost.
+
+**Not on macOS:** `drag`, terminal targeting by tty, `setup_window_targeting` and `reset_portal_session` (GNOME and portal only).
+
 ## Environment variables
 
 Most setups need none of these: the server and installers detect backends and paths. They exist for overriding auto-detected paths and input backends.

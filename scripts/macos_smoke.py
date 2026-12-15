@@ -123,7 +123,12 @@ check("type_text without a target app is refused", error and "no target app" in 
 _, text = state("NoSuchApp-cul-smoke")
 check("an unknown app name is an error, not the frontmost app", "no running app matches" in text, text)
 
-tree, text = state("Safari")
+# Safari may still be loading the page: wait for the form to show up.
+for _ in range(20):
+    tree, text = state("Safari")
+    if "Aceito os termos" in texts(tree):
+        break
+    time.sleep(0.5)
 check("get_app_state reads the background page with a snapshot_id", bool(tree.get("snapshot_id")) and tree.get("backend") == "macos-ax", text[:800])
 snapshot = tree["snapshot_id"]
 nome = node(tree, "entry", "Nome")["index"]
@@ -179,9 +184,8 @@ if safari_window:
 
 # A native app, opened in the background, driven by a click and by keys
 # sent to its process.
-if opts.bin is None or True:
-    text, error = call("app", {"mode": "launch", "name": "Calculator"})
-    check("app launch opens Calculator in the background", not error and '"ok":true' in text, text)
+text, error = call("app", {"mode": "launch", "name": "Calculator"})
+check("app launch opens Calculator in the background", not error and '"ok":true' in text, text)
 calc = subprocess.run(["pgrep", "-x", "Calculator"], capture_output=True, text=True).stdout.split()
 driven_pid = calc[0] if calc else driven_pid
 state("Calculator")
