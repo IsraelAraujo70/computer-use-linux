@@ -1,11 +1,9 @@
-//! macOS platform layer. `lib.rs` mounts these under the module names the
-//! server uses on Linux (`atspi_tree_impl`, `x11_display`, ...), so one
-//! server, one tool contract and one behavior serve both platforms.
+//! macOS platform layer. `lib.rs` mounts `ax_tree` and `diagnostics` under
+//! the module names the server uses on Linux (`atspi_tree_impl`,
+//! `diagnostics_impl`), so one server and one tool contract serve both.
 
 pub(crate) mod ax_tree;
-pub(crate) mod clipboard;
 pub(crate) mod cursor;
 pub(crate) mod diagnostics;
-pub(crate) mod display;
-pub(crate) mod dnd;
 pub(crate) mod input;
+pub(crate) mod screenshot;

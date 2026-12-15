@@ -1,18 +1,20 @@
 //! macOS `doctor`: the TCC grants this binary holds (Accessibility for the
 //! AX tree and input, Screen Recording for screenshots and window titles),
-//! the window server, displays and optional tesseract, with the same
-//! `readiness` shape as Linux so agents read one contract.
+//! the window server and displays. `readiness` carries the fields the server
+//! reads on Linux too, plus `ready`.
 
+use crate::diagnostics_impl::{Check, LastScreenshotCapture, ScreenshotCaptureStatus};
 use crate::windowing::backends::mac::{desktop_size, displays};
 use crate::windowing::registry::probe_backends;
 use schemars::JsonSchema;
 use serde::Serialize;
+use std::collections::BTreeMap;
 
 #[derive(Debug, Clone, Serialize, JsonSchema)]
 pub struct DoctorReport {
     pub platform: PlatformReport,
     pub permissions: PermissionReport,
-    pub commands: CommandReport,
+    pub windowing: WindowingReport,
     pub readiness: ReadinessReport,
 }
 
@@ -28,6 +30,7 @@ pub struct PlatformReport {
     pub displays: Vec<(i32, i32, u32, u32)>,
     /// The coordinate space screenshots and clicks share, from (0, 0).
     pub desktop_points: (u32, u32),
+    pub screencapture: Check,
 }
 
 #[derive(Debug, Clone, Serialize, JsonSchema)]
@@ -37,11 +40,9 @@ pub struct PermissionReport {
 }
 
 #[derive(Debug, Clone, Serialize, JsonSchema)]
-pub struct CommandReport {
-    /// The window server backend probe.
-    pub window_server: Check,
-    pub screencapture: Check,
-    pub tesseract: Check,
+pub struct WindowingReport {
+    /// Window backend probes by id (on macOS only the window server).
+    pub backends: BTreeMap<String, Check>,
 }
 
 #[derive(Debug, Clone, Serialize, JsonSchema)]
@@ -53,25 +54,21 @@ pub struct ReadinessReport {
     pub can_send_input: bool,
     pub can_capture_screenshots: bool,
     pub screenshot_capture_status: ScreenshotCaptureStatus,
-    /// `tesseract` is installed, so `ocr` works. Optional; never a blocker.
-    pub can_ocr: bool,
+    /// The most recent raw screenshot this server process attempted.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub last_screenshot_capture: Option<LastScreenshotCapture>,
     pub recommended_next_step: String,
     pub blockers: Vec<String>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, JsonSchema)]
-#[serde(rename_all = "snake_case")]
-pub enum ScreenshotCaptureStatus {
-    Unavailable,
-    Unverified,
-    Verified,
-    Failed,
-}
-
 #[derive(Debug, Clone, Serialize, JsonSchema)]
-pub struct Check {
-    pub ok: bool,
-    pub detail: String,
+pub struct SetupReport {
+    pub before: DoctorReport,
+    pub accessibility_command: Check,
+    pub after: DoctorReport,
+    pub changed_accessibility: bool,
+    pub requires_target_app_restart: bool,
+    pub message: String,
 }
 
 const SCREENSHOT_FAILED: &str =
@@ -94,6 +91,9 @@ impl ReadinessReport {
         self.settle();
     }
 
+    /// Nothing to note: macOS screenshots need no consent per capture.
+    pub(crate) fn record_screenshot_skipped(&mut self) {}
+
     fn settle(&mut self) {
         self.ready = self.blockers.is_empty();
         self.recommended_next_step = self
@@ -104,17 +104,14 @@ impl ReadinessReport {
     }
 }
 
-/// Nothing to hydrate on macOS: there is no session bus.
-pub fn hydrate_session_bus_env() {}
-
 pub fn doctor_report() -> DoctorReport {
     let executable = std::env::current_exe()
         .ok()
         .map(|path| path.display().to_string());
+    // SAFETY: a plain query of this process's TCC state.
     let trusted = unsafe { objc2_application_services::AXIsProcessTrusted() };
     let capture = objc2_core_graphics::CGPreflightScreenCaptureAccess();
     let windows = probe_backends();
-    let can_list_windows = windows.iter().any(|probe| probe.can_list_windows);
     let grant = |pane: &str| {
         format!(
             "Grant {pane} to {} in System Settings → Privacy & Security → {pane}, and run it from launchd (scripts/macos-launchagent.sh) so the grant is its own; then restart the server.",
@@ -128,11 +125,10 @@ pub fn doctor_report() -> DoctorReport {
     if !capture {
         blockers.push(grant("Screen Recording"));
     }
-    let tesseract = which("tesseract");
     let mut readiness = ReadinessReport {
         ready: false,
         can_build_accessibility_tree: trusted,
-        can_query_windows: can_list_windows,
+        can_query_windows: windows.iter().any(|probe| probe.can_list_windows),
         can_focus_windows: trusted && windows.iter().any(|probe| probe.can_focus_windows),
         can_send_input: trusted,
         can_capture_screenshots: capture,
@@ -141,7 +137,7 @@ pub fn doctor_report() -> DoctorReport {
         } else {
             ScreenshotCaptureStatus::Unavailable
         },
-        can_ocr: tesseract.is_some(),
+        last_screenshot_capture: None,
         recommended_next_step: String::new(),
         blockers,
     };
@@ -158,6 +154,10 @@ pub fn doctor_report() -> DoctorReport {
             executable,
             displays: displays(),
             desktop_points: desktop_size(),
+            screencapture: Check {
+                ok: std::path::Path::new("/usr/sbin/screencapture").exists(),
+                detail: "/usr/sbin/screencapture".to_string(),
+            },
         },
         permissions: PermissionReport {
             accessibility: Check {
@@ -169,39 +169,47 @@ pub fn doctor_report() -> DoctorReport {
                 detail: format!("CGPreflightScreenCaptureAccess={capture}"),
             },
         },
-        commands: CommandReport {
-            window_server: windows
-                .first()
-                .map(|probe| Check {
-                    ok: probe.ok,
-                    detail: format!("{}: {}", probe.id, probe.detail),
+        windowing: WindowingReport {
+            backends: windows
+                .into_iter()
+                .map(|probe| {
+                    (
+                        probe.id.to_string(),
+                        Check {
+                            ok: probe.ok,
+                            detail: probe.detail,
+                        },
+                    )
                 })
-                .unwrap_or(Check {
-                    ok: false,
-                    detail: "no window backend".into(),
-                }),
-            screencapture: Check {
-                ok: std::path::Path::new("/usr/sbin/screencapture").exists(),
-                detail: "/usr/sbin/screencapture".to_string(),
-            },
-            tesseract: Check {
-                ok: tesseract.is_some(),
-                detail: tesseract
-                    .unwrap_or_else(|| "not installed (optional: brew install tesseract)".into()),
-            },
+                .collect(),
         },
         readiness,
     }
 }
 
-/// `command` on PATH or in Homebrew's prefixes (launchd jobs get a bare
-/// PATH).
-fn which(command: &str) -> Option<String> {
-    let path = std::env::var("PATH").unwrap_or_default();
-    let found = path
-        .split(':')
-        .chain(["/opt/homebrew/bin", "/usr/local/bin"])
-        .map(|dir| std::path::Path::new(dir).join(command))
-        .find(|candidate| candidate.is_file());
-    found.map(|found| found.display().to_string())
+/// macOS has no switch to turn accessibility on: the grant is the user's,
+/// in System Settings. This reports where it stands.
+pub fn setup_accessibility_report() -> SetupReport {
+    let before = doctor_report();
+    let trusted = before.permissions.accessibility.ok;
+    SetupReport {
+        after: before.clone(),
+        accessibility_command: Check {
+            ok: trusted,
+            detail: "macOS grants Accessibility only in System Settings → Privacy & Security → Accessibility".into(),
+        },
+        changed_accessibility: false,
+        requires_target_app_restart: false,
+        message: if trusted {
+            "Accessibility is already granted to this binary.".into()
+        } else {
+            before
+                .readiness
+                .blockers
+                .first()
+                .cloned()
+                .unwrap_or_default()
+        },
+        before,
+    }
 }

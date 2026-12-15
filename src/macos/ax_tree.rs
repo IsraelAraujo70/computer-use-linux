@@ -29,10 +29,65 @@ use std::{
     time::Duration,
 };
 
-pub use crate::a11y::{
-    AccessibilityAction, AccessibilityNode, AccessibilityText, AccessibilityTextSelection,
-    AccessibilityValue, Bounds,
-};
+// The node types serialize exactly like `atspi_tree.rs`'s, so agents read
+// one tree contract on both platforms.
+#[derive(Debug, Clone, Serialize, JsonSchema)]
+pub struct AccessibilityNode {
+    pub index: u32,
+    pub parent_index: Option<u32>,
+    pub depth: u32,
+    pub object_ref: String,
+    pub role: String,
+    pub name: Option<String>,
+    pub description: Option<String>,
+    pub child_count: i32,
+    pub bounds: Option<Bounds>,
+    pub states: Vec<String>,
+    pub actions: Vec<AccessibilityAction>,
+    pub value: Option<AccessibilityValue>,
+    pub text: Option<AccessibilityText>,
+    pub supports_editable_text: bool,
+}
+
+#[derive(Debug, Clone, Serialize, JsonSchema)]
+pub struct Bounds {
+    pub x: i32,
+    pub y: i32,
+    pub width: i32,
+    pub height: i32,
+}
+
+#[derive(Debug, Clone, Serialize, JsonSchema)]
+pub struct AccessibilityAction {
+    pub index: i32,
+    pub name: String,
+    pub description: String,
+    pub keybinding: String,
+}
+
+#[derive(Debug, Clone, Serialize, JsonSchema)]
+pub struct AccessibilityValue {
+    pub current: f64,
+    pub minimum: f64,
+    pub maximum: f64,
+    pub minimum_increment: f64,
+    pub text: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, JsonSchema)]
+pub struct AccessibilityText {
+    pub character_count: i32,
+    pub caret_offset: Option<i32>,
+    pub content: Option<String>,
+    pub truncated: bool,
+    pub selections: Vec<AccessibilityTextSelection>,
+}
+
+#[derive(Debug, Clone, Serialize, JsonSchema)]
+pub struct AccessibilityTextSelection {
+    pub start_offset: i32,
+    pub end_offset: i32,
+}
 
 #[derive(Debug, Clone, Serialize, JsonSchema)]
 pub struct AccessibleAppSummary {
@@ -54,7 +109,47 @@ pub struct ActionInvocation {
 #[derive(Debug, Clone)]
 pub enum ValueSetInvocation {
     Numeric { value: f64 },
-    EditableText,
+    EditableText { outcome: EditableTextSetOutcome },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EditableTextSetOutcome {
+    Verified,
+    #[allow(dead_code)]
+    MismatchAfterDeadline,
+    #[allow(dead_code)]
+    ReadbackFailed,
+    #[allow(dead_code)]
+    ReadbackTimedOut,
+    #[allow(dead_code)]
+    PasswordUnverifiable,
+}
+
+/// Outcome of typing into a named element (`insert_text_into_element`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum FocusedTextInsert {
+    Verified {
+        role: String,
+        replaced_selection: bool,
+        caret_after_text: bool,
+    },
+    NotEditable(String),
+    #[allow(dead_code)]
+    PasswordField,
+    PasswordUnverifiable,
+    Mismatch {
+        expected_count: i32,
+        read_count: i32,
+        read_text: String,
+        read_truncated: bool,
+    },
+    ReadbackFailed,
+    #[allow(dead_code)]
+    ReadbackTimedOut,
+    EditFailed {
+        reason: String,
+        may_have_changed: bool,
+    },
 }
 
 #[derive(Debug, Clone)]
@@ -64,9 +159,15 @@ pub(crate) struct AccessibilitySnapshot {
     pub scoped: bool,
     /// The pid of the app read (on macOS always known).
     pub root_pid: Option<u32>,
+    /// True when the app read is the one the filter named, or no filter
+    /// was given (a name that matches nothing is an error here).
+    pub app_filter_matched: bool,
     /// True when max_nodes or max_depth stopped traversal with unread
     /// elements left.
     pub truncated: bool,
+    /// Title of the window the tree was narrowed to, when the app has
+    /// several windows and exactly one matched the requested title.
+    pub window_scope: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, JsonSchema)]
@@ -78,9 +179,18 @@ pub struct FocusedElementSummary {
     #[serde(skip)]
     #[schemars(skip)]
     pub is_terminal: bool,
-    #[serde(skip)]
-    #[schemars(skip)]
-    pub object_ref: String,
+}
+
+impl FocusedElementSummary {
+    /// A field that takes typed text: editable, or a text-entry role.
+    pub(crate) fn accepts_text(&self) -> bool {
+        self.editable
+            || self.states.iter().any(|state| state == "editable")
+            || matches!(
+                self.role.as_str(),
+                "text" | "entry" | "password text" | "combo box"
+            )
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -563,6 +673,8 @@ pub async fn snapshot_tree(
     Ok(snapshot_accessibility_tree(
         app_name_or_bundle_identifier,
         target_pid,
+        None,
+        None,
         max_nodes,
         max_depth,
     )
@@ -572,9 +684,13 @@ pub async fn snapshot_tree(
 
 /// The app named by `target_pid`, else by name or bundle id, else the
 /// frontmost app (unscoped: macOS has no useful "whole desktop" tree).
+/// The whole app is read: AX trees are per app, and a pid always has one,
+/// so `window_title` and `pid_fallback_name` narrow nothing here.
 pub(crate) async fn snapshot_accessibility_tree(
     app_name_or_bundle_identifier: Option<&str>,
     target_pid: Option<u32>,
+    _window_title: Option<&str>,
+    _pid_fallback_name: Option<&str>,
     max_nodes: usize,
     max_depth: u32,
 ) -> Result<AccessibilitySnapshot> {
@@ -610,85 +726,20 @@ pub(crate) async fn snapshot_accessibility_tree(
             nodes,
             scoped,
             root_pid: Some(pid),
+            app_filter_matched: true,
             truncated,
+            window_scope: None,
         })
     })
     .await
 }
 
-pub(crate) async fn snapshot_subtree(
-    object_ref_id: &str,
-    depth: u32,
-    max_nodes: usize,
-    max_depth: u32,
-) -> Result<Vec<AccessibilityNode>> {
-    let (max_nodes, max_depth) = snapshot_limits(Some(max_nodes), Some(max_depth));
-    let object_ref = object_ref_id.to_string();
-    blocking(move || {
-        ensure_ready()?;
-        let element = live_element(&object_ref)?;
-        let pid = pid_of_ref(&object_ref).unwrap_or_default();
-        Ok(traverse(pid, vec![(element.0, depth)], max_nodes, max_depth).0)
-    })
-    .await
-}
-
-pub(crate) async fn read_subtree(
-    object_ref_id: &str,
-    max_nodes: usize,
-    max_depth: u32,
-) -> Result<Vec<AccessibilityNode>> {
-    let object_ref = object_ref_id.to_string();
-    blocking(move || {
-        ensure_ready()?;
-        let element = live_element(&object_ref)?;
-        let pid = pid_of_ref(&object_ref).unwrap_or_default();
-        Ok(traverse(pid, vec![(element.0, 0)], max_nodes, max_depth).0)
-    })
-    .await
-}
-
-pub(crate) async fn read_element(object_ref_id: &str) -> Result<AccessibilityNode> {
-    let object_ref = object_ref_id.to_string();
-    blocking(move || {
-        ensure_ready()?;
-        let element = lookup(&object_ref)?;
-        let names = attribute_names();
-        let values = copy_values(&element.0, &names)
-            .with_context(|| format!("AX object {object_ref} no longer exists"))?;
-        let focused = app_focus(pid_of_ref(&object_ref).unwrap_or_default());
-        let child_count = children_of(&values).len();
-        Ok(read_node(
-            &element.0,
-            &values,
-            0,
-            None,
-            0,
-            &object_ref,
-            child_count,
-            is_same(focused.as_ref(), &element.0),
-        ))
-    })
-    .await
-}
-
-pub(crate) async fn parent_ref(id: &str) -> Result<String> {
-    let object_ref = id.to_string();
-    blocking(move || {
-        ensure_ready()?;
-        let element = lookup(&object_ref)?;
-        let parent = copy_attribute(&element.0, "AXParent")
-            .and_then(|value| value.downcast::<AXUIElement>().ok())
-            .with_context(|| format!("AX object {object_ref} has no parent or no longer exists"))?;
-        Ok(register(
-            pid_of_ref(&object_ref).unwrap_or_default(),
-            &parent,
-        ))
-    })
-    .await
-}
-
 pub(crate) async fn object_ref_owner_pid(object_ref_id: &str) -> Result<Option<u32>> {
+    Ok(pid_of_ref(object_ref_id))
+}
+
+/// AX elements always belong to their app's process.
+pub(crate) async fn object_ref_application_pid(object_ref_id: &str) -> Result<Option<u32>> {
     Ok(pid_of_ref(object_ref_id))
 }
 
@@ -840,13 +891,14 @@ pub(crate) async fn probe_focused_element(target_pid: Option<u32>) -> Result<Foc
             name: node.name,
             states: node.states,
             is_terminal: false,
-            object_ref,
         }))
     })
     .await
 }
 
-pub(crate) async fn grab_focus(object_ref_id: &str) -> Result<bool> {
+/// Gives the element its app's keyboard focus (AXFocused), so keys posted
+/// to that app reach it. Nothing comes to the front.
+pub(crate) async fn focus_element(object_ref_id: &str) -> Result<()> {
     let object_ref = object_ref_id.to_string();
     blocking(move || {
         ensure_ready()?;
@@ -855,29 +907,133 @@ pub(crate) async fn grab_focus(object_ref_id: &str) -> Result<bool> {
         ensure_actionable(pid)?;
         set_target(pid);
         point_cursor_at(&element.0, crate::macos::cursor::Kind::Click);
-        let error = keep_user_focus(pid, || unsafe {
-            element.0.set_attribute_value(
-                &CFString::from_str("AXFocused"),
-                AsRef::<CFType>::as_ref(CFBoolean::new(true)),
-            )
-        });
-        Ok(error == AXError::Success)
+        focus(pid, &element.0)
     })
     .await
 }
 
-pub(crate) async fn scroll_into_view(object_ref_id: &str) -> Result<bool> {
+fn focus(pid: u32, element: &AXUIElement) -> Result<()> {
+    let error = keep_user_focus(pid, || unsafe {
+        element.set_attribute_value(
+            &CFString::from_str("AXFocused"),
+            AsRef::<CFType>::as_ref(CFBoolean::new(true)),
+        )
+    });
+    if error != AXError::Success {
+        bail!(
+            "the element did not take keyboard focus (AXError {})",
+            error.0
+        );
+    }
+    Ok(())
+}
+
+/// The focused element of the app owning `target_pid`, when it has one.
+pub(crate) async fn focused_element_summary_in_app(
+    target_pid: u32,
+) -> Result<Option<FocusedElementSummary>> {
+    Ok(match probe_focused_element(Some(target_pid)).await? {
+        FocusProbe::Found(summary) => Some(summary),
+        _ => None,
+    })
+}
+
+/// Role, states and action names of an element, read live.
+pub(crate) async fn element_role_states_actions(
+    object_ref_id: &str,
+) -> Result<(String, Vec<String>, Vec<String>)> {
     let object_ref = object_ref_id.to_string();
     blocking(move || {
         ensure_ready()?;
-        let element = lookup(&object_ref)?;
-        if !action_names(&element.0)
-            .iter()
-            .any(|name| name == "AXScrollToVisible")
-        {
-            return Ok(false);
+        let element = live_element(&object_ref)?;
+        let values = copy_values(&element.0, &attribute_names())
+            .with_context(|| format!("AX object {object_ref} no longer exists"))?;
+        let node = read_node(&element.0, &values, 0, None, 0, &object_ref, 0, false);
+        let actions = node.actions.into_iter().map(|action| action.name).collect();
+        Ok((node.role, node.states, actions))
+    })
+    .await
+}
+
+pub(crate) fn is_window_role(role: &str) -> bool {
+    matches!(role, "frame" | "window" | "dialog" | "file chooser")
+}
+
+/// macOS types any text as Unicode key events, so the GNOME layout fallback
+/// that inserts text through the accessibility tree never applies.
+pub(crate) async fn insert_text_at_focus(
+    _target_pid: u32,
+    _window_title: Option<&str>,
+    _text: &str,
+) -> Result<FocusedTextInsert> {
+    Ok(FocusedTextInsert::NotEditable(
+        "macOS types text as Unicode key events; no accessibility insert is needed".into(),
+    ))
+}
+
+/// Types `text` into a named field in the background: the field takes its
+/// app's focus (AXFocused), the text goes to that app's process as Unicode
+/// key events (pages see real input events), and the field's value is read
+/// back.
+pub(crate) async fn insert_text_into_element(
+    object_ref_id: &str,
+    text: &str,
+) -> Result<FocusedTextInsert> {
+    let object_ref = object_ref_id.to_string();
+    let text = text.to_string();
+    blocking(move || {
+        ensure_ready()?;
+        let element = live_element(&object_ref)?;
+        let pid = pid_of_ref(&object_ref).unwrap_or_default();
+        ensure_actionable(pid)?;
+        let values = copy_values(&element.0, &attribute_names())
+            .with_context(|| format!("AX object {object_ref} no longer exists"))?;
+        let node = read_node(&element.0, &values, 0, None, 0, &object_ref, 0, false);
+        if !node.supports_editable_text {
+            return Ok(FocusedTextInsert::NotEditable(format!(
+                "the element is a {}, not an editable text field",
+                node.role
+            )));
         }
-        Ok(perform(&element.0, "AXScrollToVisible").is_ok())
+        let selected = node
+            .text
+            .as_ref()
+            .is_some_and(|text| !text.selections.is_empty());
+        set_target(pid);
+        point_cursor_at(&element.0, crate::macos::cursor::Kind::Click);
+        focus(pid, &element.0)?;
+        if let Err(reason) = crate::macos::input::type_into(pid, &text) {
+            return Ok(FocusedTextInsert::EditFailed {
+                reason,
+                may_have_changed: true,
+            });
+        }
+        if node.role == "password text" {
+            return Ok(FocusedTextInsert::PasswordUnverifiable);
+        }
+        // Apps apply posted keys asynchronously; poll the value briefly.
+        let mut read = None;
+        for _ in 0..20 {
+            read = raw_string(&copy_attribute(&element.0, "AXValue"));
+            if read.as_deref().is_some_and(|value| value.contains(&text)) {
+                return Ok(FocusedTextInsert::Verified {
+                    role: node.role,
+                    replaced_selection: selected,
+                    caret_after_text: true,
+                });
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        let Some(read) = read else {
+            return Ok(FocusedTextInsert::ReadbackFailed);
+        };
+        let before = node.text.as_ref().map_or(0, |text| text.character_count);
+        Ok(FocusedTextInsert::Mismatch {
+            expected_count: before + text.chars().count() as i32,
+            read_count: read.chars().count() as i32,
+            read_truncated: read.chars().count() > 256,
+            read_text: read.chars().take(256).collect(),
+        })
     })
     .await
 }
@@ -937,37 +1093,6 @@ async fn perform_action_inner(
             action_name: Some(atspi_action(ax).unwrap_or(ax).to_string()),
             ok: true,
         })
-    })
-    .await
-}
-
-pub(crate) async fn invoke_preferred_action(
-    object_ref_id: &str,
-    preferred: &[&str],
-) -> Result<Option<ActionInvocation>> {
-    let object_ref = object_ref_id.to_string();
-    let preferred: Vec<String> = preferred.iter().map(|name| name.to_string()).collect();
-    blocking(move || {
-        ensure_ready()?;
-        let element = lookup(&object_ref)?;
-        let pid = pid_of_ref(&object_ref).unwrap_or_default();
-        ensure_actionable(pid)?;
-        set_target(pid);
-        let actions = action_names(&element.0);
-        let Some(index) = preferred
-            .iter()
-            .find_map(|wanted| find_action(&actions, wanted))
-        else {
-            return Ok(None);
-        };
-        let ax = &actions[index];
-        point_cursor_at(&element.0, crate::macos::cursor::Kind::Click);
-        keep_user_focus(pid, || perform(&element.0, ax))?;
-        Ok(Some(ActionInvocation {
-            action_index: index as i32,
-            action_name: Some(atspi_action(ax).unwrap_or(ax).to_string()),
-            ok: true,
-        }))
     })
     .await
 }
@@ -1067,7 +1192,9 @@ pub async fn set_element_value(object_ref_id: &str, value: &str) -> Result<Value
         if stored.as_deref() != Some(value.as_str()) {
             bail!("AXValue write did not take effect");
         }
-        Ok(ValueSetInvocation::EditableText)
+        Ok(ValueSetInvocation::EditableText {
+            outcome: EditableTextSetOutcome::Verified,
+        })
     })
     .await
 }
@@ -1144,7 +1271,8 @@ pub(crate) fn set_window_frame(
     pid: u32,
     title: Option<&str>,
     frame: Option<(i32, i32, u32, u32)>,
-    geometry: crate::windowing::types::WindowGeometry,
+    position: Option<(i32, i32)>,
+    size: Option<(i32, i32)>,
 ) -> Result<()> {
     ensure_ready()?;
     let window = find_window(pid, title, frame).context("the app has no accessible window")?;
@@ -1161,7 +1289,7 @@ pub(crate) fn set_window_frame(
         }
         Ok(())
     };
-    if let (Some(x), Some(y)) = (geometry.x, geometry.y) {
+    if let Some((x, y)) = position {
         let mut point = CGPoint::new(f64::from(x), f64::from(y));
         set(
             "AXPosition",
@@ -1169,7 +1297,7 @@ pub(crate) fn set_window_frame(
             NonNull::from(&mut point).cast(),
         )?;
     }
-    if let (Some(width), Some(height)) = (geometry.width, geometry.height) {
+    if let Some((width, height)) = size {
         let mut size = CGSize::new(f64::from(width), f64::from(height));
         set(
             "AXSize",
@@ -1663,7 +1791,7 @@ fn read_node(
     // the visible area. Clip it to the scroll area holding it.
     if ax_role == "AXWebArea" {
         if let (Some(page), Some(viewport)) = (bounds.as_ref(), parent_frame(element)) {
-            bounds = crate::page_view::intersect(page, &viewport);
+            bounds = intersect(page, &viewport);
         }
     }
 
@@ -1796,6 +1924,19 @@ fn read_node(
     }
 }
 
+/// The overlap of two rectangles, if any.
+fn intersect(a: &Bounds, b: &Bounds) -> Option<Bounds> {
+    let (x, y) = (a.x.max(b.x), a.y.max(b.y));
+    let right = (a.x + a.width).min(b.x + b.width);
+    let bottom = (a.y + a.height).min(b.y + b.height);
+    (right > x && bottom > y).then_some(Bounds {
+        x,
+        y,
+        width: right - x,
+        height: bottom - y,
+    })
+}
+
 /// AX role (and subrole) as the AT-SPI role name the shared outline and page
 /// view key on (`document web`, `frame`, `entry`, `push button`, ...).
 fn atspi_role(role: &str, subrole: Option<&str>) -> &'static str {
@@ -1883,12 +2024,6 @@ mod tests {
         );
         assert_eq!(atspi_role("AXRadioButton", Some("AXTabButton")), "page tab");
         assert_eq!(atspi_action("AXPress"), Some("click"));
-        assert!(!crate::outline::is_specific_action(&AccessibilityAction {
-            index: 0,
-            name: atspi_action("AXShowMenu").unwrap().to_string(),
-            description: String::new(),
-            keybinding: String::new(),
-        }));
         assert_eq!(atspi_action("AXScrollToVisible"), None);
     }
 

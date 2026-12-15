@@ -1,77 +1,118 @@
-# computer-use-linux
+# @avifen/computer-use-linux
 
-NPM wrapper for the `computer-use-linux` MCP server, published as
-[`@agent-sh/computer-use-linux`](https://www.npmjs.com/package/@agent-sh/computer-use-linux).
+Native Linux desktop observation and control for AI agents, published as
+[`@avifen/computer-use-linux`](https://www.npmjs.com/package/@avifen/computer-use-linux).
+Versions up to 0.7.64 are `@agent-sh/computer-use-linux`, which stays at 0.7.64.
 
-The server drives apps on a virtual X11 display (Xvfb + i3): it needs `DISPLAY`,
-`XDG_SESSION_TYPE=x11`, `I3SOCK`, a session D-Bus with the AT-SPI bus, and
-`xdotool` (plus `tesseract` for `ocr`). `computer-use-linux doctor` names the
-fix for anything missing.
+Provides:
+- **`computer-use-linux` CLI & stdio MCP server** (`computer-use-linux mcp`)
+- **Native Pi coding agent extension** (`computer_use_linux_*` tools)
+- **Bundled helpers**: `computer-use-linux-cosmic` (COSMIC window targeting) and `computer-use-linux-indicator` (on-screen agent activity overlay)
 
-Security note: this server can control the apps on that display. Tools such as
-`click`, `type_text`, `press_key`, `perform_action`, and `set_value` are
-mutating and can change real application state. The MCP tool list includes
-`ToolAnnotations` so hosts can distinguish read-only observation from mutating
-desktop actions.
+> **Security note**: this server can control the local Linux desktop. Tools such as
+> `click`, `type_text`, `press_key`, `perform_action`, and `set_value` are
+> mutating and can change real application state. The MCP tool list includes
+> `ToolAnnotations` so hosts can distinguish read-only observation from mutating
+> desktop actions.
 
-Plain left `click` by element index or selector prefers a native AT-SPI
-`click`, `press`, or `toggle` action over toolkit bounds,
-avoiding pointer-coordinate conversion when that action is available. Explicit
-`activate`/`jump` requests belong in `perform_action`, not `click`, even when
-bounds are missing. Explicit
-`x`/`y`, right clicks, and multi-clicks retain pointer semantics. For coordinate
-`click` or `scroll` with `relative: true`, use the clipped target-window
-screenshot crop origin and divide preview coordinates by screenshot `scale`.
-Do not use widget-local or raw GDK surface coordinates. A window target is
-required.
+This page covers the npm install. Tool contracts, compositor notes, environment
+variables and troubleshooting are in the
+[repository README](https://github.com/agent-sh/computer-use-linux#readme),
+which this package also ships as `README.md`. Agents should read
+`skills/computer-use-linux/SKILL.md`.
+
+## Quick start
+
+### 1. CLI & MCP server
 
 ```bash
-npm install -g @agent-sh/computer-use-linux
+npm install -g @avifen/computer-use-linux
 computer-use-linux doctor
-pi install npm:@agent-sh/computer-use-linux
+```
+
+Configure in any MCP client:
+
+```json
+{
+  "mcpServers": {
+    "computer-use-linux": {
+      "command": "computer-use-linux",
+      "args": ["mcp"]
+    }
+  }
+}
+```
+
+If accessibility is disabled, run `computer-use-linux setup`.
+
+### 2. Pi coding agent (native tools)
+
+```bash
+pi install npm:@avifen/computer-use-linux
+```
+
+Pi gets native `computer_use_linux_*` tools with no MCP configuration. They need
+Pi 0.84.4 or newer; the standalone CLI wrapper keeps Node.js 18 support. Each
+call times out after 60 seconds; set `COMPUTER_USE_LINUX_TIMEOUT_MS` in Pi's
+environment to change it. See
+[Pi Coding Agent](https://github.com/agent-sh/computer-use-linux#pi-coding-agent)
+for codemode results.
+
+### 3. Claude Code & Codex CLI plugins
+
+```bash
+# Claude Code
+claude plugin marketplace add agent-sh/computer-use-linux
+claude plugin install computer-use-linux@computer-use-linux
+
+# Codex CLI
+codex plugin marketplace add agent-sh/computer-use-linux
+codex plugin add computer-use-linux@computer-use-linux
+```
+
+The plugin registers the MCP server and caches private release binaries on first
+start. It does not put `computer-use-linux` on `PATH`; run step 1 as well if you
+want the shell CLI.
+
+### 4. Hermes Agent
+
+```bash
+npm install -g @avifen/computer-use-linux
 hermes skills tap add agent-sh/computer-use-linux
 hermes skills install agent-sh/computer-use-linux/computer-use-linux
 hermes mcp add computer-use-linux --command computer-use-linux --args mcp
 hermes mcp test computer-use-linux
-hermes mcp configure computer-use-linux
 ```
 
-The generated Hermes config should look like this:
+See [Hermes Agent](https://github.com/agent-sh/computer-use-linux#hermes-agent)
+for tool subsets and timeouts.
 
-```yaml
-mcp_servers:
-  computer-use-linux:
-    command: computer-use-linux
-    args: ["mcp"]
-    timeout: 120
-    connect_timeout: 30
+### 5. GitHub Copilot CLI
+
+After step 1, register the server from your logged-in desktop session:
+
+```bash
+copilot mcp add computer-use-linux \
+  --env COMPUTER_USE_LINUX_ENABLE_SHELL=0 \
+  -- computer-use-linux mcp
+copilot mcp get computer-use-linux
 ```
 
-The package downloads the matching Linux x86_64 or aarch64 binary from the
+See [GitHub Copilot CLI](https://github.com/agent-sh/computer-use-linux#github-copilot-cli)
+before first use.
+
+## What the package installs
+
+The package downloads the matching Linux `x86_64` or `aarch64` binary from the
 GitHub release for this package version and verifies the `.sha256` asset before
-installing it.
-
-When installed through Pi, the package supplies native, dynamically loaded
-`computer_use_linux_*` tools. No separate MCP adapter or manual MCP
-configuration is required. Native tools require Pi 0.84.4 or newer; the
-standalone CLI wrapper retains Node.js 18 support.
-
-In Pi codemode, native tools return `{ text, images, isError }`. Pass image
-blocks directly to `image(result.images[0])` and check `isError` before using
-a result.
+installing it. It also installs the matching `computer-use-linux-cosmic` helper
+used for COSMIC desktop window targeting and the `computer-use-linux-indicator`
+overlay that shows agent activity on screen (`COMPUTER_USE_LINUX_INDICATOR=0`
+turns it off). When npm skips the install script (npm 12 does for scripts it was
+not told to allow), the wrapper runs the same download on first launch, with its
+output on stderr. A package directory that cannot be written is refused.
 
 If you already built or installed the binary yourself, set
 `COMPUTER_USE_LINUX_BIN=/path/to/computer-use-linux` to make the wrapper use
-that executable instead.
-
-X11 text input sends LF and CRLF line endings as Return. Focused terminals
-accept keyboard input even when AT-SPI does not expose EditableText. Focus
-feedback describes the target; re-observe its contents to confirm input.
-
-`type_text` uses xdotool, which resolves keysyms against the live keyboard
-layout and rejects NUL. `ok: true` confirms dispatch only; field contents are
-not verified; re-observe before retrying. Exact window focus alone does not suppress missing-focus
-warnings: only a complete scoped tree containing window/menu chrome without
-content makes the feedback informational. Such trees get a conditional
-Electron/Chromium hint computed before compaction; this is not positive Electron
-detection.
+that executable instead. The Pi extension uses it only when it is an absolute
+path to an executable.

@@ -135,6 +135,17 @@ fn click(x: f64, y: f64, button: u32, options: Options) -> Result<(), String> {
     }
 }
 
+/// Types `text` into `pid`'s focused element, for callers that already
+/// chose the target app and checked permissions.
+pub(crate) fn type_into(pid: u32, text: &str) -> Result<(), String> {
+    if !unsafe { AXIsProcessTrusted() } {
+        return Err(
+            "Accessibility permission missing: macOS drops synthetic input from this binary".into(),
+        );
+    }
+    type_text(pid, text, 0)
+}
+
 /// Types `text` as Unicode key events; CR is the Return key and tab the Tab
 /// key, as `xdotool type` sends them.
 fn type_text(pid: u32, text: &str, delay_ms: u64) -> Result<(), String> {

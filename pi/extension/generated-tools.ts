@@ -7,9 +7,9 @@ export interface GeneratedMcpToolDefinition {
 	annotations: Record<string, unknown>;
 }
 
-export const GENERATED_SERVER_VERSION = "0.7.17";
-export const GENERATED_TOOL_CATALOG_HASH = "4bf2b239f85b459d8756483c314ca0b7b0cccc117d42f82acd0d5f974fbf8886";
-export const GENERATED_SHELL_TOOL_CATALOG_HASH = "c1c057e644a5091c82090ce84056e9bb4a149669e2dfc029984227dc13dc0de7";
+export const GENERATED_SERVER_VERSION = "0.7.72";
+export const GENERATED_TOOL_CATALOG_HASH = "a4644d3b7be9807a7c9dd67ecd6ea6e931059304d19d9ba8adb27ded89d8d01d";
+export const GENERATED_SHELL_TOOL_CATALOG_HASH = "e9681ce0b947a1c0134824e2b92ba4cb01c124b22219754f1fe8dfd6e0243d86";
 export const GENERATED_MCP_TOOLS =
 [
   {
@@ -19,27 +19,151 @@ export const GENERATED_MCP_TOOLS =
       "openWorldHint": true,
       "readOnlyHint": false
     },
-    "description": "Focus a window by window_id, pid, wm_class or title.",
+    "description": "Focus a Linux desktop window by window_id, pid, app_id, wm_class, title, or terminal selectors when the compositor permits it. Pass screenshot_after (true, \"screen\", or \"window\") or include_tree=true to return post-action observation in the same result.",
     "inputSchema": {
+      "$defs": {
+        "NodeDetail": {
+          "description": "How much of each node a result carries.",
+          "oneOf": [
+            {
+              "const": "minimal",
+              "description": "index, role, name, text that differs from the name, a value, and only\nthe states that tell nodes apart (focused, checked, expanded, ...).\nThe smallest encoding; element_index actions work on it unchanged.",
+              "type": "string"
+            },
+            {
+              "const": "compact",
+              "description": "Empty and default fields left out; actions by name.",
+              "type": "string"
+            },
+            {
+              "const": "full",
+              "description": "Every field, with action descriptions and keybindings.",
+              "type": "string"
+            }
+          ]
+        },
+        "ScreenshotOutputFormat": {
+          "enum": [
+            "png",
+            "jpeg"
+          ],
+          "type": "string"
+        }
+      },
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "properties": {
         "app_id": {
           "default": null,
+          "description": "Application id, ignoring ASCII case: the full desktop id, or its last\ndot-separated segment outside a terminal match. A segment that matches several apps is\nrejected.",
           "type": [
             "string",
             "null"
           ]
         },
-        "pid": {
-          "default": null,
+        "format": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ScreenshotOutputFormat"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Post-action screenshot image format (default png). Use jpeg with quality to trade exact pixels for smaller payloads."
+        },
+        "include_tree": {
+          "description": "Include a fresh compacted AT-SPI accessibility tree snapshot after the action (default false). Also refreshes cached element_index values.\nIt reads at most 1000 nodes and depth 32; when accessibility_tree_truncated\nis true, call get_app_state with a higher max_nodes.",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "max_bytes": {
+          "description": "Maximum returned post-action screenshot image bytes before base64 (default 2 MiB, hard-capped).",
           "minimum": 0,
           "type": [
             "integer",
             "null"
           ]
         },
+        "max_height": {
+          "description": "Maximum returned post-action screenshot height in pixels (default 1920, hard-capped).",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "max_tree_bytes": {
+          "description": "Most bytes of include_tree nodes to return inline. 0 returns none: the\nwhole tree is still cached, so get_tree_page searches it and\nelement_index actions work on it. The action's own result is unchanged.",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "max_width": {
+          "description": "Maximum returned post-action screenshot width in pixels (default 1920, hard-capped).",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "pid": {
+          "default": null,
+          "description": "Process id. It must match exactly one window.",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "quality": {
+          "description": "JPEG quality from 1 to 95 (default 80) for post-action screenshots. Ignored for png.",
+          "maximum": 95,
+          "minimum": 1,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "scale": {
+          "description": "Additional downscale factor from 0.0 to 1.0, applied before max dimensions.",
+          "format": "float",
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "screenshot_after": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "enum": [
+                "window",
+                "screen"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "After the action, `true` or `\"screen\"` captures the desktop, `\"window\"` the\ntarget or focused window, and `false` disables capture.\nThe niri window fallback shows a desktop notification and replaces the\nclipboard. We restore it only if it still holds the captured PNG."
+        },
+        "screenshot_file_path": {
+          "description": "Save the post-action screenshot to this absolute path instead of\nreturning it as image content; needs screenshot_after. The parent\ndirectory must exist, and the extension must match format (.png, or\n.jpg/.jpeg for jpeg). The file must not exist: file output creates a\nnew file and never replaces one. Refused over HTTP (mcp --listen). A\nfailed write is reported in screenshot_error, and the action's ok stays\ntrue.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "terminal_command": {
           "default": null,
+          "description": "Substring of the command name or command line of a terminal's shell\nor foreground process, ignoring ASCII case.",
           "type": [
             "string",
             "null"
@@ -47,6 +171,7 @@ export const GENERATED_MCP_TOOLS =
         },
         "terminal_cwd": {
           "default": null,
+          "description": "Working directory of a terminal's shell or foreground process: an\nabsolute path, or a trailing path such as project/src.",
           "type": [
             "string",
             "null"
@@ -54,6 +179,7 @@ export const GENERATED_MCP_TOOLS =
         },
         "terminal_pid": {
           "default": null,
+          "description": "Pid of the shell or foreground process on a terminal's tty, not the\nterminal emulator (use pid for that).",
           "minimum": 0,
           "type": [
             "integer",
@@ -62,13 +188,26 @@ export const GENERATED_MCP_TOOLS =
         },
         "title": {
           "default": null,
+          "description": "Window title substring, ignoring ASCII case. When several windows\nmatch outside a terminal match, the first wins.",
           "type": [
             "string",
             "null"
           ]
         },
+        "tree_detail": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/NodeDetail"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Node encoding of the include_tree tree: \"minimal\", \"compact\" (the\ndefault) or \"full\". get_tree_page pages it in the same encoding."
+        },
         "tty": {
           "default": null,
+          "description": "Terminal tty: /dev/pts/N, pts/N or N.",
           "type": [
             "string",
             "null"
@@ -76,6 +215,8 @@ export const GENERATED_MCP_TOOLS =
         },
         "window_id": {
           "default": null,
+          "description": "Window id from a recent list_windows. The first target field set\ndecides, in this order: window_id, terminal fields, pid, app_id,\nwm_class, title. With a terminal field, pid, app_id, wm_class and title\nonly narrow the terminal match, which must name one window.",
+          "maximum": 9007199254740991,
           "minimum": 0,
           "type": [
             "integer",
@@ -84,6 +225,7 @@ export const GENERATED_MCP_TOOLS =
         },
         "wm_class": {
           "default": null,
+          "description": "Window manager class, an exact match ignoring ASCII case. When several\nwindows match outside a terminal match, the first wins.",
           "type": [
             "string",
             "null"
@@ -96,93 +238,77 @@ export const GENERATED_MCP_TOOLS =
   },
   {
     "annotations": {
-      "destructiveHint": false,
-      "idempotentHint": false,
-      "openWorldHint": true,
-      "readOnlyHint": false
-    },
-    "description": "Open, switch to, or move/resize an app window. mode=launch opens an app by name (Safari, Firefox; a bundle id on macOS, a desktop entry or program on Linux); on macOS it opens in the background and becomes the agent's app. mode=switch makes the app's window the one actions go to (macOS: without bringing it to the front). mode=resize sets x/y and/or width/height of window_id, of name's window, or of the focused window.",
-    "inputSchema": {
-      "$schema": "https://json-schema.org/draft/2020-12/schema",
-      "properties": {
-        "height": {
-          "default": null,
-          "description": "New height (resize).",
-          "minimum": 0,
-          "type": [
-            "integer",
-            "null"
-          ]
-        },
-        "mode": {
-          "description": "launch, switch or resize.",
-          "type": "string"
-        },
-        "name": {
-          "default": null,
-          "description": "App name (Safari, Firefox); a bundle id on macOS or a desktop entry\non Linux. Needed by launch and switch.",
-          "type": [
-            "string",
-            "null"
-          ]
-        },
-        "width": {
-          "default": null,
-          "description": "New width (resize).",
-          "minimum": 0,
-          "type": [
-            "integer",
-            "null"
-          ]
-        },
-        "window_id": {
-          "default": null,
-          "description": "Window to resize (list_windows); default: name's window, else the\nfocused window.",
-          "minimum": 0,
-          "type": [
-            "integer",
-            "null"
-          ]
-        },
-        "x": {
-          "default": null,
-          "description": "New left edge (resize), in screen pixels (points on macOS).",
-          "format": "int32",
-          "type": [
-            "integer",
-            "null"
-          ]
-        },
-        "y": {
-          "default": null,
-          "description": "New top edge (resize).",
-          "format": "int32",
-          "type": [
-            "integer",
-            "null"
-          ]
-        }
-      },
-      "required": [
-        "mode"
-      ],
-      "type": "object"
-    },
-    "name": "app"
-  },
-  {
-    "annotations": {
       "destructiveHint": true,
       "idempotentHint": false,
       "openWorldHint": true,
       "readOnlyHint": false
     },
-    "description": "Click an element by element_index (or role/name/text), or screen x/y. Element clicks use the element's own action when it has one, so off-screen items in lists work. Reports what changed.",
+    "description": "Click an element by index, semantic selector, or desktop coordinate pixels from screenshot metadata. A plain left click on an element whose first AT-SPI action is click, press, or toggle invokes that action, avoiding toolkit coordinate scaling. Entry activate and slider jump actions are not substituted for pointer clicks. Explicit coordinates, right clicks, and multi-clicks retain pointer semantics. Explicit x/y default to raw screenshot capture pixels; coordinate_space=\"atspi\" with element_index or a semantic selector maps a global AT-SPI screen point through the element's KWin window and output geometry on KDE Wayland. A window target is raised and focused first (on GNOME Wayland, raising needs the Shell extension); nothing is sent when focus cannot be verified. With delivery=\"background\", the point goes to the target window, in screenshot capture pixels or window-relative with relative=true, through a pointer of the server's own where the desktop has one, and the user's pointer stays where it is. Pass screenshot_after (true, \"screen\", or \"window\") or include_tree=true to return post-action observation in the same result.",
     "inputSchema": {
+      "$defs": {
+        "ClickCoordinateSpace": {
+          "enum": [
+            "capture",
+            "atspi"
+          ],
+          "type": "string"
+        },
+        "KeyboardDelivery": {
+          "description": "How type_text and press_key deliver input.",
+          "oneOf": [
+            {
+              "const": "focus",
+              "description": "Focus the target window, then type into it.",
+              "type": "string"
+            },
+            {
+              "const": "background",
+              "description": "Leave the user's keyboard focus alone and deliver through a route the\ncall names.",
+              "type": "string"
+            }
+          ]
+        },
+        "NodeDetail": {
+          "description": "How much of each node a result carries.",
+          "oneOf": [
+            {
+              "const": "minimal",
+              "description": "index, role, name, text that differs from the name, a value, and only\nthe states that tell nodes apart (focused, checked, expanded, ...).\nThe smallest encoding; element_index actions work on it unchanged.",
+              "type": "string"
+            },
+            {
+              "const": "compact",
+              "description": "Empty and default fields left out; actions by name.",
+              "type": "string"
+            },
+            {
+              "const": "full",
+              "description": "Every field, with action descriptions and keybindings.",
+              "type": "string"
+            }
+          ]
+        },
+        "ScreenshotOutputFormat": {
+          "enum": [
+            "png",
+            "jpeg"
+          ],
+          "type": "string"
+        }
+      },
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "properties": {
+        "app_id": {
+          "default": null,
+          "description": "Application id, ignoring ASCII case: the full desktop id, or its last\ndot-separated segment. A segment that matches several apps is\nrejected.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "button": {
           "default": null,
+          "description": "Mouse button: left (default), right or middle. side, extra, forward and\nback reach only the portal and ydotool routes, which treat an unknown\nname as left. Native X11 refuses any other name.",
           "type": [
             "string",
             "null"
@@ -190,15 +316,83 @@ export const GENERATED_MCP_TOOLS =
         },
         "click_count": {
           "default": null,
+          "description": "Number of clicks (default 1), clamped to 1 to 10.",
           "minimum": 0,
           "type": [
             "integer",
             "null"
           ]
         },
+        "coordinate_space": {
+          "$ref": "#/$defs/ClickCoordinateSpace",
+          "default": "capture",
+          "description": "Pixel space for explicit x/y: raw screenshot capture pixels (default),\nor global AT-SPI screen coordinates mapped through the element's KWin window."
+        },
+        "delivery": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/KeyboardDelivery"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "\"background\" sends the input through the agent's own pointer, so the\nuser's pointer and keyboard focus stay where they are: on X11 without\na window manager (an XInput 2 master pointer) and on sway 1.10 or later\n(a transient seat). On GNOME and KDE Plasma Wayland a virtual pen (a touch pan for\nscroll) leaves the user's pointer alone, but a click still focuses the\nwindow, and apps without tablet support ignore it. Needs a window\ntarget and x and y over that window, in screenshot capture pixels or,\nwith relative=true, from the window screenshot's crop origin; an\nelement has no background route. Elsewhere the\nfirst such call in a server session sends nothing and returns a\nnotice; repeated, and for every later such call, it goes through the\nuser's pointer as with \"focus\". Default: \"focus\"."
+        },
         "element_index": {
           "default": null,
-          "description": "Element id `[n]` from any earlier result.",
+          "description": "Element index from the latest get_app_state or include_tree snapshot.",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "format": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ScreenshotOutputFormat"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Post-action screenshot image format (default png). Use jpeg with quality to trade exact pixels for smaller payloads."
+        },
+        "include_tree": {
+          "description": "Include a fresh compacted AT-SPI accessibility tree snapshot after the action (default false). Also refreshes cached element_index values.\nIt reads at most 1000 nodes and depth 32; when accessibility_tree_truncated\nis true, call get_app_state with a higher max_nodes.",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "max_bytes": {
+          "description": "Maximum returned post-action screenshot image bytes before base64 (default 2 MiB, hard-capped).",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "max_height": {
+          "description": "Maximum returned post-action screenshot height in pixels (default 1920, hard-capped).",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "max_tree_bytes": {
+          "description": "Most bytes of include_tree nodes to return inline. 0 returns none: the\nwhole tree is still cached, so get_tree_page searches it and\nelement_index actions work on it. The action's own result is unchanged.",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "max_width": {
+          "description": "Maximum returned post-action screenshot width in pixels (default 1920, hard-capped).",
           "minimum": 0,
           "type": [
             "integer",
@@ -207,22 +401,25 @@ export const GENERATED_MCP_TOOLS =
         },
         "name": {
           "default": null,
+          "description": "Case-insensitive substring of the element's accessible name.",
           "type": [
             "string",
             "null"
           ]
         },
-        "observe": {
+        "pid": {
           "default": null,
-          "description": "false skips the report of what changed (default true).",
+          "description": "Process id. It must match exactly one window.",
+          "minimum": 0,
           "type": [
-            "boolean",
+            "integer",
             "null"
           ]
         },
-        "pid": {
-          "default": null,
-          "minimum": 0,
+        "quality": {
+          "description": "JPEG quality from 1 to 95 (default 80) for post-action screenshots. Ignored for png.",
+          "maximum": 95,
+          "minimum": 1,
           "type": [
             "integer",
             "null"
@@ -230,7 +427,7 @@ export const GENERATED_MCP_TOOLS =
         },
         "relative": {
           "default": null,
-          "description": "x/y are relative to the targeted window's screenshot.",
+          "description": "Interpret `x`/`y` from the clipped window screenshot crop origin, in\ncoordinate pixels before preview resizing. Divide preview pixels by its\nscale first. This is not a toolkit widget or raw GDK surface origin.\nRequires a window target; missing targets are rejected.",
           "type": [
             "boolean",
             "null"
@@ -238,6 +435,48 @@ export const GENERATED_MCP_TOOLS =
         },
         "role": {
           "default": null,
+          "description": "Case-insensitive substring of the element's AT-SPI role.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "scale": {
+          "description": "Additional downscale factor from 0.0 to 1.0, applied before max dimensions.",
+          "format": "float",
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "screenshot_after": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "enum": [
+                "window",
+                "screen"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "After the action, `true` or `\"screen\"` captures the desktop, `\"window\"` the\ntarget or focused window, and `false` disables capture.\nThe niri window fallback shows a desktop notification and replaces the\nclipboard. We restore it only if it still holds the captured PNG."
+        },
+        "screenshot_file_path": {
+          "description": "Save the post-action screenshot to this absolute path instead of\nreturning it as image content; needs screenshot_after. The parent\ndirectory must exist, and the extension must match format (.png, or\n.jpg/.jpeg for jpeg). The file must not exist: file output creates a\nnew file and never replaces one. Refused over HTTP (mcp --listen). A\nfailed write is reported in screenshot_error, and the action's ok stays\ntrue.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "snapshot_id": {
+          "default": null,
+          "description": "snapshot_id of the get_app_state or include_tree result the\nelement_index or selector comes from. If a later snapshot replaced\nit, the call is refused before any input. Without it, the element\nresolves in the latest snapshot.",
           "type": [
             "string",
             "null"
@@ -245,6 +484,7 @@ export const GENERATED_MCP_TOOLS =
         },
         "states": {
           "default": [],
+          "description": "AT-SPI states the element must all have, case-insensitive (for\nexample focused, checked).",
           "items": {
             "type": "string"
           },
@@ -252,13 +492,27 @@ export const GENERATED_MCP_TOOLS =
         },
         "text": {
           "default": null,
+          "description": "Case-insensitive substring of the element's text, name or description.",
           "type": [
             "string",
             "null"
           ]
         },
+        "tree_detail": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/NodeDetail"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Node encoding of the include_tree tree: \"minimal\", \"compact\" (the\ndefault) or \"full\". get_tree_page pages it in the same encoding."
+        },
         "window_id": {
           "default": null,
+          "description": "Window id from a recent list_windows. The first target field set\ndecides, in this order: window_id, pid, app_id, wm_class, window_title.",
+          "maximum": 9007199254740991,
           "minimum": 0,
           "type": [
             "integer",
@@ -267,6 +521,15 @@ export const GENERATED_MCP_TOOLS =
         },
         "window_title": {
           "default": null,
+          "description": "Window title substring, ignoring ASCII case. When several windows\nmatch, the first wins.\nThis tool names the field window_title; a title field is ignored.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "wm_class": {
+          "default": null,
+          "description": "Window manager class, an exact match ignoring ASCII case. When several\nwindows match, the first wins.",
           "type": [
             "string",
             "null"
@@ -274,6 +537,7 @@ export const GENERATED_MCP_TOOLS =
         },
         "x": {
           "default": null,
+          "description": "Point x in raw screenshot capture pixels: the coordinate_width and\ncoordinate_height space. Divide preview pixels by the screenshot scale\nfirst. With relative=true, measured from the window screenshot's crop origin.\nWith coordinate_space=\"atspi\", a global AT-SPI screen x instead.",
           "format": "int32",
           "type": [
             "integer",
@@ -282,6 +546,7 @@ export const GENERATED_MCP_TOOLS =
         },
         "y": {
           "default": null,
+          "description": "Point y in raw screenshot capture pixels: the coordinate_width and\ncoordinate_height space. Divide preview pixels by the screenshot scale\nfirst. With relative=true, measured from the window screenshot's crop origin.\nWith coordinate_space=\"atspi\", a global AT-SPI screen y instead.",
           "format": "int32",
           "type": [
             "integer",
@@ -300,7 +565,7 @@ export const GENERATED_MCP_TOOLS =
       "openWorldHint": false,
       "readOnlyHint": true
     },
-    "description": "Check the X11 session (display, i3, AT-SPI, xdotool, tesseract). readiness.blockers names the fix for each failure.",
+    "description": "Report Linux Computer Use desktop integration readiness.",
     "inputSchema": {
       "properties": {},
       "type": "object"
@@ -314,326 +579,251 @@ export const GENERATED_MCP_TOOLS =
       "openWorldHint": true,
       "readOnlyHint": false
     },
-    "description": "Drag with the left button from an element (from_element_index) or start_x,start_y to an element (to_element_index) or end_x,end_y, in small steps so HTML5 drag and drop starts. Reports what changed.",
+    "description": "Drag with the left button from one point to another in screenshot capture pixels. Takes no relative coordinates; a window target matters only with delivery=\"background\", which on GNOME and KDE Plasma Wayland drags with a virtual pen inside that window and leaves the user's pointer where it is (elsewhere the first such call returns a one-time notice, then later calls drag through the user's pointer). Pass screenshot_after (true, \"screen\", or \"window\") or include_tree=true to return post-action observation in the same result.",
     "inputSchema": {
+      "$defs": {
+        "KeyboardDelivery": {
+          "description": "How type_text and press_key deliver input.",
+          "oneOf": [
+            {
+              "const": "focus",
+              "description": "Focus the target window, then type into it.",
+              "type": "string"
+            },
+            {
+              "const": "background",
+              "description": "Leave the user's keyboard focus alone and deliver through a route the\ncall names.",
+              "type": "string"
+            }
+          ]
+        },
+        "NodeDetail": {
+          "description": "How much of each node a result carries.",
+          "oneOf": [
+            {
+              "const": "minimal",
+              "description": "index, role, name, text that differs from the name, a value, and only\nthe states that tell nodes apart (focused, checked, expanded, ...).\nThe smallest encoding; element_index actions work on it unchanged.",
+              "type": "string"
+            },
+            {
+              "const": "compact",
+              "description": "Empty and default fields left out; actions by name.",
+              "type": "string"
+            },
+            {
+              "const": "full",
+              "description": "Every field, with action descriptions and keybindings.",
+              "type": "string"
+            }
+          ]
+        },
+        "ScreenshotOutputFormat": {
+          "enum": [
+            "png",
+            "jpeg"
+          ],
+          "type": "string"
+        }
+      },
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "properties": {
-        "end_x": {
+        "app_id": {
           "default": null,
-          "format": "int32",
+          "description": "Application id, ignoring ASCII case: the full desktop id, or its last\ndot-separated segment.",
           "type": [
-            "integer",
+            "string",
             "null"
           ]
+        },
+        "delivery": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/KeyboardDelivery"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "\"background\" drags with a virtual pen on GNOME and KDE Plasma Wayland, so the\nuser's pointer stays where it is; both points must be on the target\nwindow, with no window stacked above them. Elsewhere the first such\ncall in a server session sends nothing and returns a notice;\nrepeated, and for every later such call, the drag goes through the\nuser's pointer as with \"focus\". Default: \"focus\"."
+        },
+        "end_x": {
+          "description": "End x in raw screenshot capture pixels.",
+          "format": "int32",
+          "type": "integer"
         },
         "end_y": {
-          "default": null,
+          "description": "End y in raw screenshot capture pixels.",
           "format": "int32",
-          "type": [
-            "integer",
-            "null"
-          ]
+          "type": "integer"
         },
-        "from_element_index": {
-          "default": null,
-          "description": "Element id `[n]` to drag from (its centre), instead of start_x/start_y.",
-          "minimum": 0,
-          "type": [
-            "integer",
-            "null"
-          ]
+        "format": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ScreenshotOutputFormat"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Post-action screenshot image format (default png). Use jpeg with quality to trade exact pixels for smaller payloads."
         },
-        "observe": {
-          "default": null,
-          "description": "false skips the report of what changed (default true).",
+        "include_tree": {
+          "description": "Include a fresh compacted AT-SPI accessibility tree snapshot after the action (default false). Also refreshes cached element_index values.\nIt reads at most 1000 nodes and depth 32; when accessibility_tree_truncated\nis true, call get_app_state with a higher max_nodes.",
           "type": [
             "boolean",
             "null"
           ]
         },
-        "start_x": {
-          "default": null,
-          "format": "int32",
-          "type": [
-            "integer",
-            "null"
-          ]
-        },
-        "start_y": {
-          "default": null,
-          "format": "int32",
-          "type": [
-            "integer",
-            "null"
-          ]
-        },
-        "to_element_index": {
-          "default": null,
-          "description": "Element id `[n]` to drop on (its centre), instead of end_x/end_y.",
+        "max_bytes": {
+          "description": "Maximum returned post-action screenshot image bytes before base64 (default 2 MiB, hard-capped).",
           "minimum": 0,
           "type": [
             "integer",
             "null"
           ]
+        },
+        "max_height": {
+          "description": "Maximum returned post-action screenshot height in pixels (default 1920, hard-capped).",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "max_tree_bytes": {
+          "description": "Most bytes of include_tree nodes to return inline. 0 returns none: the\nwhole tree is still cached, so get_tree_page searches it and\nelement_index actions work on it. The action's own result is unchanged.",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "max_width": {
+          "description": "Maximum returned post-action screenshot width in pixels (default 1920, hard-capped).",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "pid": {
+          "default": null,
+          "description": "Process id. It must match exactly one window.",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "quality": {
+          "description": "JPEG quality from 1 to 95 (default 80) for post-action screenshots. Ignored for png.",
+          "maximum": 95,
+          "minimum": 1,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "scale": {
+          "description": "Additional downscale factor from 0.0 to 1.0, applied before max dimensions.",
+          "format": "float",
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "screenshot_after": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "enum": [
+                "window",
+                "screen"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "After the action, `true` or `\"screen\"` captures the desktop, `\"window\"` the\ntarget or focused window, and `false` disables capture.\nThe niri window fallback shows a desktop notification and replaces the\nclipboard. We restore it only if it still holds the captured PNG."
+        },
+        "screenshot_file_path": {
+          "description": "Save the post-action screenshot to this absolute path instead of\nreturning it as image content; needs screenshot_after. The parent\ndirectory must exist, and the extension must match format (.png, or\n.jpg/.jpeg for jpeg). The file must not exist: file output creates a\nnew file and never replaces one. Refused over HTTP (mcp --listen). A\nfailed write is reported in screenshot_error, and the action's ok stays\ntrue.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "start_x": {
+          "description": "Start x in raw screenshot capture pixels: the coordinate_width space.\nDivide preview pixels by the screenshot scale first.",
+          "format": "int32",
+          "type": "integer"
+        },
+        "start_y": {
+          "description": "Start y in raw screenshot capture pixels.",
+          "format": "int32",
+          "type": "integer"
+        },
+        "tree_detail": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/NodeDetail"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Node encoding of the include_tree tree: \"minimal\", \"compact\" (the\ndefault) or \"full\". get_tree_page pages it in the same encoding."
+        },
+        "window_id": {
+          "default": null,
+          "description": "Window id from a recent list_windows: the window a background drag\nruns in. The first target field set decides, in this order:\nwindow_id, pid, app_id, wm_class, window_title. A drag with\n\"focus\" delivery ignores the target.",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "window_title": {
+          "default": null,
+          "description": "Window title substring, ignoring ASCII case.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "wm_class": {
+          "default": null,
+          "description": "Window manager class, an exact match ignoring ASCII case.",
+          "type": [
+            "string",
+            "null"
+          ]
         }
       },
+      "required": [
+        "start_x",
+        "start_y",
+        "end_x",
+        "end_y"
+      ],
       "type": "object"
     },
     "name": "drag"
   },
   {
     "annotations": {
-      "destructiveHint": true,
-      "idempotentHint": false,
-      "openWorldHint": true,
-      "readOnlyHint": false
-    },
-    "description": "Upload files: drop them (absolute paths) onto the page's file input or drop zone, given by element_index, role/name/text or x,y; there is no file dialog on this display. Reports what changed.",
-    "inputSchema": {
-      "$schema": "https://json-schema.org/draft/2020-12/schema",
-      "properties": {
-        "element_index": {
-          "default": null,
-          "description": "Element id `[n]` of the file input or drop zone.",
-          "minimum": 0,
-          "type": [
-            "integer",
-            "null"
-          ]
-        },
-        "name": {
-          "default": null,
-          "type": [
-            "string",
-            "null"
-          ]
-        },
-        "observe": {
-          "default": null,
-          "description": "false skips the report of what changed (default true).",
-          "type": [
-            "boolean",
-            "null"
-          ]
-        },
-        "paths": {
-          "description": "Absolute paths of the files to drop.",
-          "items": {
-            "type": "string"
-          },
-          "type": "array"
-        },
-        "role": {
-          "default": null,
-          "type": [
-            "string",
-            "null"
-          ]
-        },
-        "text": {
-          "default": null,
-          "type": [
-            "string",
-            "null"
-          ]
-        },
-        "x": {
-          "default": null,
-          "format": "int32",
-          "type": [
-            "integer",
-            "null"
-          ]
-        },
-        "y": {
-          "default": null,
-          "format": "int32",
-          "type": [
-            "integer",
-            "null"
-          ]
-        }
-      },
-      "required": [
-        "paths"
-      ],
-      "type": "object"
-    },
-    "name": "drop_files"
-  },
-  {
-    "annotations": {
-      "destructiveHint": true,
-      "idempotentHint": false,
-      "openWorldHint": true,
-      "readOnlyHint": false
-    },
-    "description": "Set several fields in one call, in order, like set_value: text, \"true\"/\"false\" for checkboxes, radios and switches, option text for selects and comboboxes, so several clicks become one call. Each field is {element_index or role/name, value}. Returns each value read back and one change report.",
-    "inputSchema": {
-      "$defs": {
-        "FormField": {
-          "description": "One `fill_form` field: an element and the value to give it.",
-          "properties": {
-            "element_index": {
-              "default": null,
-              "description": "Element id `[n]` from an earlier result.\nElement id `[n]` from any earlier result.",
-              "minimum": 0,
-              "type": [
-                "integer",
-                "null"
-              ]
-            },
-            "name": {
-              "default": null,
-              "description": "Name substring, when not using element_index.",
-              "type": [
-                "string",
-                "null"
-              ]
-            },
-            "role": {
-              "default": null,
-              "description": "Role substring, when not using element_index.",
-              "type": [
-                "string",
-                "null"
-              ]
-            },
-            "value": {
-              "description": "Text, option name, or \"true\"/\"false\" for check boxes and radios.",
-              "type": "string"
-            }
-          },
-          "required": [
-            "value"
-          ],
-          "type": "object"
-        }
-      },
-      "$schema": "https://json-schema.org/draft/2020-12/schema",
-      "properties": {
-        "fields": {
-          "items": {
-            "$ref": "#/$defs/FormField"
-          },
-          "type": "array"
-        },
-        "observe": {
-          "default": null,
-          "description": "false skips the report of what changed (default true).",
-          "type": [
-            "boolean",
-            "null"
-          ]
-        }
-      },
-      "required": [
-        "fields"
-      ],
-      "type": "object"
-    },
-    "name": "fill_form"
-  },
-  {
-    "annotations": {
       "destructiveHint": false,
       "idempotentHint": true,
       "openWorldHint": true,
       "readOnlyHint": true
     },
-    "description": "Find elements by role/name/text/states (case-insensitive substrings, all must match), including ones hidden from get_app_state (browser UI, off-screen). Returns their `[n]` lines.",
-    "inputSchema": {
-      "$schema": "https://json-schema.org/draft/2020-12/schema",
-      "properties": {
-        "app_name_or_bundle_identifier": {
-          "default": null,
-          "description": "App name, e.g. chrome.",
-          "type": [
-            "string",
-            "null"
-          ]
-        },
-        "limit": {
-          "default": null,
-          "description": "Maximum lines returned (default 25, max 200).",
-          "minimum": 0,
-          "type": [
-            "integer",
-            "null"
-          ]
-        },
-        "name": {
-          "default": null,
-          "description": "Name substring.",
-          "type": [
-            "string",
-            "null"
-          ]
-        },
-        "pid": {
-          "default": null,
-          "minimum": 0,
-          "type": [
-            "integer",
-            "null"
-          ]
-        },
-        "role": {
-          "default": null,
-          "description": "Role substring, e.g. button, entry, link, check box.",
-          "type": [
-            "string",
-            "null"
-          ]
-        },
-        "states": {
-          "default": null,
-          "description": "Required states, e.g. [\"checked\"].",
-          "items": {
-            "type": "string"
-          },
-          "type": [
-            "array",
-            "null"
-          ]
-        },
-        "text": {
-          "default": null,
-          "description": "Substring of the name, description, text or value.",
-          "type": [
-            "string",
-            "null"
-          ]
-        },
-        "title": {
-          "default": null,
-          "description": "Window title substring.",
-          "type": [
-            "string",
-            "null"
-          ]
-        },
-        "window_id": {
-          "default": null,
-          "minimum": 0,
-          "type": [
-            "integer",
-            "null"
-          ]
-        }
-      },
-      "type": "object"
-    },
-    "name": "find_elements"
-  },
-  {
-    "annotations": {
-      "destructiveHint": false,
-      "idempotentHint": true,
-      "openWorldHint": true,
-      "readOnlyHint": true
-    },
-    "description": "Return the X11 window that has keyboard focus.",
+    "description": "Return the compositor window that currently has keyboard focus.",
     "inputSchema": {
       "properties": {},
       "type": "object"
@@ -647,54 +837,131 @@ export const GENERATED_MCP_TOOLS =
       "openWorldHint": true,
       "readOnlyHint": true
     },
-    "description": "Observe an app. Returns a header (window, window_id, url, element count) and one line per element: `[n] role \"name\" @x,y wxh {states} actions=... text=...`, nested by indent. Elements outside the visible area say (below), (above) or (off-screen) instead of @x,y; actions by id still reach them. Very long pages omit the farthest ones. [n] is an element id, valid in every tool while the element exists; re-rendered content gets new ids. Browsers show only the web page. A screenshot is attached only when the tree shows little. Scope with app_name_or_bundle_identifier (e.g. chrome) or a window target.",
+    "description": "Get a size-bounded screenshot and accessibility state for a Linux app. Scope the accessibility tree with app_name_or_bundle_identifier or a window_id/pid/app_id/wm_class/title target; omitting a target returns the whole desktop tree and can flood context. Nodes are compact (empty fields left out, actions by name; verbose=true returns every field). Pass interactive_only=true for only actionable nodes, headings and status regions, with the same element_index values. A title or window_id target narrows an app with several windows under one AT-SPI root (Chromium) to that window, keeping the app's popups and dialogs. A window-targeted screenshot needs that window visible and already focused (outside Hyprland background mode); otherwise screenshot_error is set and the tree still returns, so use the screenshot tool to raise and capture it. A tree too large to return inline is written whole to the private file in accessibility_tree_spill; accessibility_tree_partial=true whenever the result holds only part of the tree. The result's snapshot_id names the tree: element_index and selector actions that pass it are refused once a later tree replaced it. Screenshot results always include coordinate_width, coordinate_height, scale, and format, plus quality for jpeg; callers can request jpeg/quality for compression before resizing. Pass screenshot_file_path (an absolute path to a new file, stdio only; an existing path is refused) to save the screenshot there instead of returning image content; screenshot.file_path then names it. For low-token use pass tree_detail=\"minimal\" and max_tree_bytes (0 returns no nodes yet still caches the whole tree under the snapshot_id), then search the snapshot with get_tree_page query, role or within.",
     "inputSchema": {
       "$defs": {
-        "TreeFormat": {
-          "description": "How `get_app_state` returns the accessibility tree.",
+        "NodeDetail": {
+          "description": "How much of each node a result carries.",
           "oneOf": [
             {
-              "const": "outline",
-              "description": "One indented line per element.",
+              "const": "minimal",
+              "description": "index, role, name, text that differs from the name, a value, and only\nthe states that tell nodes apart (focused, checked, expanded, ...).\nThe smallest encoding; element_index actions work on it unchanged.",
               "type": "string"
             },
             {
-              "const": "json",
-              "description": "The full node objects, with every AT-SPI field.",
+              "const": "compact",
+              "description": "Empty and default fields left out; actions by name.",
+              "type": "string"
+            },
+            {
+              "const": "full",
+              "description": "Every field, with action descriptions and keybindings.",
               "type": "string"
             }
           ]
+        },
+        "ScreenshotOutputFormat": {
+          "enum": [
+            "png",
+            "jpeg"
+          ],
+          "type": "string"
         }
       },
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "properties": {
-        "app_name_or_bundle_identifier": {
+        "app_id": {
           "default": null,
-          "description": "App name, e.g. chrome. Omitting it reads the whole desktop.",
+          "description": "Application id from list_windows, ignoring ASCII case. A trailing\n.desktop is optional (org.gnome.Calculator matches\norg.gnome.Calculator.desktop), and a name without dots matches the last\npart (Calculator). Also scopes the accessibility tree when it matches\nan AT-SPI root.",
           "type": [
             "string",
             "null"
           ]
         },
-        "include_browser_ui": {
+        "app_name_or_bundle_identifier": {
           "default": null,
-          "description": "Also show browser toolbars and bubbles.",
+          "description": "App name or AT-SPI id that limits the accessibility tree. Omit only when\nyou need the whole desktop tree; unscoped results can flood context.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "format": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ScreenshotOutputFormat"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Output image format (default png). Use jpeg with quality to trade exact pixels for smaller payloads."
+        },
+        "include_screenshot": {
+          "default": null,
+          "description": "Include a size-bounded screenshot (default true). Set false when the\naccessibility tree is enough.",
           "type": [
             "boolean",
             "null"
           ]
         },
-        "include_screenshot": {
+        "interactive_only": {
           "default": null,
-          "description": "true always attaches a screenshot, false never (default: only when\nthe tree shows little).",
+          "description": "Return only nodes that can be acted on (an action, editable text, or a\nvalue), plus headings, status/live regions, windows and dialogs.\nContainers are collapsed: each node's parent_index points at its\nnearest kept ancestor. element_index values are the same as in the full\ntree, so they work with click, perform_action and set_value.\nThe full tree is still cached: get_tree_page with\ninteractive_only=false reads text this view leaves out; query, role\nand within search the same view unless interactive_only=false is passed.",
           "type": [
             "boolean",
+            "null"
+          ]
+        },
+        "max_bytes": {
+          "default": null,
+          "description": "Maximum returned screenshot image bytes before base64 (default 2 MiB, hard-capped).",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "max_depth": {
+          "default": null,
+          "description": "Maximum AT-SPI traversal depth (default 32, hard max 64).",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "max_height": {
+          "default": null,
+          "description": "Maximum returned screenshot height in pixels (default 1920, hard-capped).",
+          "minimum": 0,
+          "type": [
+            "integer",
             "null"
           ]
         },
         "max_nodes": {
           "default": null,
-          "description": "Nodes to read (default 1000, max 2000); raise it when told the tree was cut.",
+          "description": "Maximum raw AT-SPI nodes to inspect before compaction (default 1000, hard max 10000).",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "max_tree_bytes": {
+          "default": null,
+          "description": "Most bytes of tree nodes to return inline (default and cap 32000).\n0 returns no nodes: the call still reads and caches the whole tree\nunder a new snapshot_id, so get_tree_page searches it (query, role,\nwithin) and element_index actions work on it. Errors, warnings and the\nreadiness block are returned as usual.",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "max_width": {
+          "default": null,
+          "description": "Maximum returned screenshot width in pixels (default 1920, hard-capped).",
           "minimum": 0,
           "type": [
             "integer",
@@ -703,7 +970,59 @@ export const GENERATED_MCP_TOOLS =
         },
         "pid": {
           "default": null,
-          "description": "Process id of the app.",
+          "description": "Process id. Also scopes the accessibility tree to that process when it\nexposes AT-SPI.",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "quality": {
+          "default": null,
+          "description": "JPEG quality from 1 to 95 (default 80). Ignored for png.",
+          "maximum": 95,
+          "minimum": 1,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "scale": {
+          "default": null,
+          "description": "Additional downscale factor from 0.0 to 1.0, applied before max dimensions.",
+          "format": "float",
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "screenshot_file_path": {
+          "default": null,
+          "description": "Save the screenshot to this absolute path instead of returning it as\nimage content; screenshot.file_path then names it. The parent directory\nmust exist, and the extension must match format (.png, or .jpg/.jpeg for\njpeg). The file must not exist: file output creates a new file and\nnever replaces one. Refused over HTTP (mcp --listen). A failed write is\nreported in screenshot_error.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "terminal_command": {
+          "default": null,
+          "description": "Terminal command substring, ignoring ASCII case. Resolves a window\ntarget and scopes the tree when possible.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "terminal_cwd": {
+          "default": null,
+          "description": "Terminal working directory. Resolves a window target and scopes the tree\nwhen possible.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "terminal_pid": {
+          "default": null,
+          "description": "Pid of the shell or foreground process on a terminal's tty, not the\nterminal emulator (use pid for that). Resolves a window target and\nscopes the tree when possible.",
           "minimum": 0,
           "type": [
             "integer",
@@ -712,27 +1031,44 @@ export const GENERATED_MCP_TOOLS =
         },
         "title": {
           "default": null,
-          "description": "Window title substring.",
+          "description": "Window title substring. Also scopes the accessibility tree when it\nmatches an AT-SPI root.",
           "type": [
             "string",
             "null"
           ]
         },
-        "tree_format": {
+        "tree_detail": {
           "anyOf": [
             {
-              "$ref": "#/$defs/TreeFormat"
+              "$ref": "#/$defs/NodeDetail"
             },
             {
               "type": "null"
             }
           ],
           "default": null,
-          "description": "`json` returns full node objects instead of the outline."
+          "description": "Node encoding: \"minimal\" (index, role, name, text, value and\ndistinguishing states only; the smallest), \"compact\" (the default), or\n\"full\". Overrides the node encoding verbose would choose; verbose still\nadds the diagnostics report."
+        },
+        "tty": {
+          "default": null,
+          "description": "Terminal tty device (for example /dev/pts/3). Resolves a window target\nand scopes the tree when possible.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "verbose": {
+          "default": null,
+          "description": "Include the full diagnostics report (large) and return tree nodes in the\nfull encoding, with null and empty fields and action descriptions and\nkeybindings. Default false: only the compact readiness block, and\ncompact nodes.",
+          "type": [
+            "boolean",
+            "null"
+          ]
         },
         "window_id": {
           "default": null,
-          "description": "Window id (header of an earlier result, or list_windows).",
+          "description": "Compositor window id. Also scopes the accessibility tree to that window's\napplication when possible.",
+          "maximum": 9007199254740991,
           "minimum": 0,
           "type": [
             "integer",
@@ -741,7 +1077,7 @@ export const GENERATED_MCP_TOOLS =
         },
         "wm_class": {
           "default": null,
-          "description": "Window class, e.g. Alacritty.",
+          "description": "Window manager class. Also scopes the accessibility tree when it matches\nan AT-SPI root.",
           "type": [
             "string",
             "null"
@@ -759,7 +1095,107 @@ export const GENERATED_MCP_TOOLS =
       "openWorldHint": true,
       "readOnlyHint": true
     },
-    "description": "List app processes and AT-SPI application names (usable as app_name_or_bundle_identifier).",
+    "description": "Return a page of the accessibility tree from the latest get_app_state or include_tree snapshot, starting at node offset (default 0). Use it when a tree was too large to return inline (accessibility_tree_spill is set) and the host cannot read the spill file; page with next_offset until it is null. Element indices match the snapshot, so element_index actions work on these nodes. Pass the snapshot's snapshot_id to refuse a page from a tree a later snapshot replaced. It does not read the desktop again. To search instead of paging everything, pass query (text in a node's name, text or description), role, or within (an element_index whose subtree to read); with tree_detail=\"minimal\" a search returns only the matching text. The cache holds the whole tree even after get_app_state interactive_only, so interactive_only=false reads page text that view left out.",
+    "inputSchema": {
+      "$defs": {
+        "NodeDetail": {
+          "description": "How much of each node a result carries.",
+          "oneOf": [
+            {
+              "const": "minimal",
+              "description": "index, role, name, text that differs from the name, a value, and only\nthe states that tell nodes apart (focused, checked, expanded, ...).\nThe smallest encoding; element_index actions work on it unchanged.",
+              "type": "string"
+            },
+            {
+              "const": "compact",
+              "description": "Empty and default fields left out; actions by name.",
+              "type": "string"
+            },
+            {
+              "const": "full",
+              "description": "Every field, with action descriptions and keybindings.",
+              "type": "string"
+            }
+          ]
+        }
+      },
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "properties": {
+        "interactive_only": {
+          "default": null,
+          "description": "Page only interactive nodes (true) or the whole cached tree (false).\nDefaults to how the snapshot was returned, so a get_app_state\ninteractive_only result pages the same way; pass false to read text\nthat view left out.",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "offset": {
+          "default": null,
+          "description": "First node to return, counted from the start of the cached tree (default 0).",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "query": {
+          "default": null,
+          "description": "Return only nodes whose name, text or description contains this,\nignoring case (for example a price symbol, a product word, or a\nheading). The offset counts matching nodes.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "role": {
+          "default": null,
+          "description": "Return only nodes whose role contains this, ignoring case (for example\nheading, link, or entry).",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "snapshot_id": {
+          "default": null,
+          "description": "snapshot_id of the get_app_state or include_tree result being paged.\nIf a later snapshot replaced it, no nodes are returned.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "tree_detail": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/NodeDetail"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Node encoding for this page: \"minimal\", \"compact\" or \"full\". Defaults\nto the encoding of the snapshot."
+        },
+        "within": {
+          "default": null,
+          "description": "Return only this element_index and the nodes below it, such as one\nresult list or article.",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        }
+      },
+      "type": "object"
+    },
+    "name": "get_tree_page"
+  },
+  {
+    "annotations": {
+      "destructiveHint": false,
+      "idempotentHint": true,
+      "openWorldHint": true,
+      "readOnlyHint": true
+    },
+    "description": "List running Linux desktop app candidates visible to the Computer Use backend.",
     "inputSchema": {
       "properties": {},
       "type": "object"
@@ -773,7 +1209,7 @@ export const GENERATED_MCP_TOOLS =
       "openWorldHint": true,
       "readOnlyHint": true
     },
-    "description": "List X11 windows with window_id, title, wm_class, pid, focus and bounds.",
+    "description": "List compositor windows with title, app id, class, focus state, client type, and known bounds.",
     "inputSchema": {
       "properties": {},
       "type": "object"
@@ -783,85 +1219,95 @@ export const GENERATED_MCP_TOOLS =
   {
     "annotations": {
       "destructiveHint": false,
-      "idempotentHint": false,
+      "idempotentHint": true,
       "openWorldHint": true,
       "readOnlyHint": false
     },
-    "description": "Show a desktop notification to the user (title, message, optional subtitle and sound), e.g. to say a long task finished or needs them.",
+    "description": "Move a window to a new desktop position (frame top-left in desktop coordinates). Useful to recover windows that are partially off-screen. Works only through the computer-use-linux GNOME Shell extension or a generic X11/EWMH window manager (wmctrl); other window backends refuse it. Pass screenshot_after (true, \"screen\", or \"window\") or include_tree=true to return post-action observation in the same result.",
     "inputSchema": {
-      "$schema": "https://json-schema.org/draft/2020-12/schema",
-      "properties": {
-        "message": {
-          "default": "",
-          "type": "string"
-        },
-        "sound": {
-          "default": null,
-          "description": "Play the default sound (macOS).",
-          "type": [
-            "boolean",
-            "null"
+      "$defs": {
+        "NodeDetail": {
+          "description": "How much of each node a result carries.",
+          "oneOf": [
+            {
+              "const": "minimal",
+              "description": "index, role, name, text that differs from the name, a value, and only\nthe states that tell nodes apart (focused, checked, expanded, ...).\nThe smallest encoding; element_index actions work on it unchanged.",
+              "type": "string"
+            },
+            {
+              "const": "compact",
+              "description": "Empty and default fields left out; actions by name.",
+              "type": "string"
+            },
+            {
+              "const": "full",
+              "description": "Every field, with action descriptions and keybindings.",
+              "type": "string"
+            }
           ]
         },
-        "subtitle": {
+        "ScreenshotOutputFormat": {
+          "enum": [
+            "png",
+            "jpeg"
+          ],
+          "type": "string"
+        }
+      },
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "properties": {
+        "app_id": {
           "default": null,
+          "description": "Application id, ignoring ASCII case: the full desktop id, or its last\ndot-separated segment outside a terminal match. A segment that matches several apps is\nrejected.",
           "type": [
             "string",
             "null"
           ]
         },
-        "title": {
-          "default": "",
-          "type": "string"
-        }
-      },
-      "type": "object"
-    },
-    "name": "notification"
-  },
-  {
-    "annotations": {
-      "destructiveHint": false,
-      "idempotentHint": true,
-      "openWorldHint": true,
-      "readOnlyHint": true
-    },
-    "description": "Read on-screen text with OCR as `@x,y wxh text` lines, for canvases and apps without an accessibility tree. With a window target, coordinates are window-relative (click with relative=true).",
-    "inputSchema": {
-      "$defs": {
-        "OcrRegion": {
-          "properties": {
-            "height": {
-              "minimum": 0,
-              "type": "integer"
+        "format": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ScreenshotOutputFormat"
             },
-            "width": {
-              "minimum": 0,
-              "type": "integer"
-            },
-            "x": {
-              "format": "int32",
-              "type": "integer"
-            },
-            "y": {
-              "format": "int32",
-              "type": "integer"
+            {
+              "type": "null"
             }
-          },
-          "required": [
-            "x",
-            "y",
-            "width",
-            "height"
           ],
-          "type": "object"
-        }
-      },
-      "$schema": "https://json-schema.org/draft/2020-12/schema",
-      "properties": {
-        "limit": {
-          "default": null,
-          "description": "Maximum lines returned (default 300).",
+          "description": "Post-action screenshot image format (default png). Use jpeg with quality to trade exact pixels for smaller payloads."
+        },
+        "include_tree": {
+          "description": "Include a fresh compacted AT-SPI accessibility tree snapshot after the action (default false). Also refreshes cached element_index values.\nIt reads at most 1000 nodes and depth 32; when accessibility_tree_truncated\nis true, call get_app_state with a higher max_nodes.",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "max_bytes": {
+          "description": "Maximum returned post-action screenshot image bytes before base64 (default 2 MiB, hard-capped).",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "max_height": {
+          "description": "Maximum returned post-action screenshot height in pixels (default 1920, hard-capped).",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "max_tree_bytes": {
+          "description": "Most bytes of include_tree nodes to return inline. 0 returns none: the\nwhole tree is still cached, so get_tree_page searches it and\nelement_index actions work on it. The action's own result is unchanged.",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "max_width": {
+          "description": "Maximum returned post-action screenshot width in pixels (default 1920, hard-capped).",
           "minimum": 0,
           "type": [
             "integer",
@@ -870,35 +1316,102 @@ export const GENERATED_MCP_TOOLS =
         },
         "pid": {
           "default": null,
+          "description": "Process id. It must match exactly one window.",
           "minimum": 0,
           "type": [
             "integer",
             "null"
           ]
         },
-        "query": {
-          "default": null,
-          "description": "Keep only lines containing this text (case-insensitive).",
+        "quality": {
+          "description": "JPEG quality from 1 to 95 (default 80) for post-action screenshots. Ignored for png.",
+          "maximum": 95,
+          "minimum": 1,
           "type": [
-            "string",
+            "integer",
             "null"
           ]
         },
-        "region": {
+        "scale": {
+          "description": "Additional downscale factor from 0.0 to 1.0, applied before max dimensions.",
+          "format": "float",
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "screenshot_after": {
           "anyOf": [
             {
-              "$ref": "#/$defs/OcrRegion"
+              "type": "boolean"
+            },
+            {
+              "enum": [
+                "window",
+                "screen"
+              ],
+              "type": "string"
             },
             {
               "type": "null"
             }
           ],
+          "description": "After the action, `true` or `\"screen\"` captures the desktop, `\"window\"` the\ntarget or focused window, and `false` disables capture.\nThe niri window fallback shows a desktop notification and replaces the\nclipboard. We restore it only if it still holds the captured PNG."
+        },
+        "screenshot_file_path": {
+          "description": "Save the post-action screenshot to this absolute path instead of\nreturning it as image content; needs screenshot_after. The parent\ndirectory must exist, and the extension must match format (.png, or\n.jpg/.jpeg for jpeg). The file must not exist: file output creates a\nnew file and never replaces one. Refused over HTTP (mcp --listen). A\nfailed write is reported in screenshot_error, and the action's ok stays\ntrue.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "terminal_command": {
           "default": null,
-          "description": "Rectangle to read, in the same pixel space as the result coordinates."
+          "description": "Substring of the command name or command line of a terminal's shell\nor foreground process, ignoring ASCII case.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "terminal_cwd": {
+          "default": null,
+          "description": "Working directory of a terminal's shell or foreground process: an\nabsolute path, or a trailing path such as project/src.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "terminal_pid": {
+          "default": null,
+          "description": "Pid of the shell or foreground process on a terminal's tty, not the\nterminal emulator (use pid for that).",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
         },
         "title": {
           "default": null,
-          "description": "Window title substring.",
+          "description": "Window title substring, ignoring ASCII case. When several windows\nmatch outside a terminal match, the first wins.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "tree_detail": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/NodeDetail"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Node encoding of the include_tree tree: \"minimal\", \"compact\" (the\ndefault) or \"full\". get_tree_page pages it in the same encoding."
+        },
+        "tty": {
+          "default": null,
+          "description": "Terminal tty: /dev/pts/N, pts/N or N.",
           "type": [
             "string",
             "null"
@@ -906,16 +1419,40 @@ export const GENERATED_MCP_TOOLS =
         },
         "window_id": {
           "default": null,
+          "description": "Window id from a recent list_windows. The first target field set\ndecides, in this order: window_id, terminal fields, pid, app_id,\nwm_class, title. With a terminal field, pid, app_id, wm_class and title\nonly narrow the terminal match, which must name one window.",
+          "maximum": 9007199254740991,
           "minimum": 0,
           "type": [
             "integer",
             "null"
           ]
+        },
+        "wm_class": {
+          "default": null,
+          "description": "Window manager class, an exact match ignoring ASCII case. When several\nwindows match outside a terminal match, the first wins.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "x": {
+          "description": "New frame-left in desktop coordinates.",
+          "format": "int32",
+          "type": "integer"
+        },
+        "y": {
+          "description": "New frame-top in desktop coordinates.",
+          "format": "int32",
+          "type": "integer"
         }
       },
+      "required": [
+        "x",
+        "y"
+      ],
       "type": "object"
     },
-    "name": "ocr"
+    "name": "move_window"
   },
   {
     "annotations": {
@@ -924,12 +1461,50 @@ export const GENERATED_MCP_TOOLS =
       "openWorldHint": true,
       "readOnlyHint": false
     },
-    "description": "Invoke a named AT-SPI action of an element (default: its primary action). Reports what changed.",
+    "description": "Invoke an accessibility action exposed by an element selected by index, identifier, or semantic selector. Defaults to the primary action unless action is provided. A stale semantic target can recover once with verified process/window ownership. Recovery invalidates cached indices; call get_app_state before further element_index actions. Pass the target app (pid, window_id, app_id, wm_class, or window_title, as for click) to refuse an element_index or selector from another app's or window's get_app_state snapshot, and an element_identifier owned by another pid; the window is not focused. Pass screenshot_after (true, \"screen\", or \"window\") or include_tree=true to return post-action observation in the same result.",
     "inputSchema": {
+      "$defs": {
+        "NodeDetail": {
+          "description": "How much of each node a result carries.",
+          "oneOf": [
+            {
+              "const": "minimal",
+              "description": "index, role, name, text that differs from the name, a value, and only\nthe states that tell nodes apart (focused, checked, expanded, ...).\nThe smallest encoding; element_index actions work on it unchanged.",
+              "type": "string"
+            },
+            {
+              "const": "compact",
+              "description": "Empty and default fields left out; actions by name.",
+              "type": "string"
+            },
+            {
+              "const": "full",
+              "description": "Every field, with action descriptions and keybindings.",
+              "type": "string"
+            }
+          ]
+        },
+        "ScreenshotOutputFormat": {
+          "enum": [
+            "png",
+            "jpeg"
+          ],
+          "type": "string"
+        }
+      },
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "properties": {
         "action": {
           "default": null,
+          "description": "AT-SPI action to invoke: its name or description, ignoring ASCII case,\nor its 0-based index. Default: the element's first action.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "app_id": {
+          "default": null,
+          "description": "Application id, ignoring ASCII case: the full desktop id, or its last\ndot-separated segment. A segment that matches several apps is\nrejected.",
           "type": [
             "string",
             "null"
@@ -937,6 +1512,7 @@ export const GENERATED_MCP_TOOLS =
         },
         "element_identifier": {
           "default": null,
+          "description": "A node's object_ref from get_app_state or get_tree_page. It names the\nAT-SPI object itself, not a snapshot index, and wins over element_index\nand the selectors.",
           "type": [
             "string",
             "null"
@@ -944,7 +1520,57 @@ export const GENERATED_MCP_TOOLS =
         },
         "element_index": {
           "default": null,
-          "description": "Element id `[n]` from any earlier result.",
+          "description": "Element index from the latest get_app_state or include_tree snapshot.",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "format": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ScreenshotOutputFormat"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Post-action screenshot image format (default png). Use jpeg with quality to trade exact pixels for smaller payloads."
+        },
+        "include_tree": {
+          "description": "Include a fresh compacted AT-SPI accessibility tree snapshot after the action (default false). Also refreshes cached element_index values.\nIt reads at most 1000 nodes and depth 32; when accessibility_tree_truncated\nis true, call get_app_state with a higher max_nodes.",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "max_bytes": {
+          "description": "Maximum returned post-action screenshot image bytes before base64 (default 2 MiB, hard-capped).",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "max_height": {
+          "description": "Maximum returned post-action screenshot height in pixels (default 1920, hard-capped).",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "max_tree_bytes": {
+          "description": "Most bytes of include_tree nodes to return inline. 0 returns none: the\nwhole tree is still cached, so get_tree_page searches it and\nelement_index actions work on it. The action's own result is unchanged.",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "max_width": {
+          "description": "Maximum returned post-action screenshot width in pixels (default 1920, hard-capped).",
           "minimum": 0,
           "type": [
             "integer",
@@ -953,21 +1579,74 @@ export const GENERATED_MCP_TOOLS =
         },
         "name": {
           "default": null,
+          "description": "Case-insensitive substring of the element's accessible name.",
           "type": [
             "string",
             "null"
           ]
         },
-        "observe": {
+        "pid": {
           "default": null,
-          "description": "false skips the report of what changed (default true).",
+          "description": "Process id of the target app: an element another process owns is\nrefused. With pid alone, no window is needed. When pid picks the window\n(with app_id, wm_class or window_title, or for\nscreenshot_after=\"window\"), it must match exactly one.",
+          "minimum": 0,
           "type": [
-            "boolean",
+            "integer",
+            "null"
+          ]
+        },
+        "quality": {
+          "description": "JPEG quality from 1 to 95 (default 80) for post-action screenshots. Ignored for png.",
+          "maximum": 95,
+          "minimum": 1,
+          "type": [
+            "integer",
             "null"
           ]
         },
         "role": {
           "default": null,
+          "description": "Case-insensitive substring of the element's AT-SPI role.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "scale": {
+          "description": "Additional downscale factor from 0.0 to 1.0, applied before max dimensions.",
+          "format": "float",
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "screenshot_after": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "enum": [
+                "window",
+                "screen"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "After the action, `true` or `\"screen\"` captures the desktop, `\"window\"` the\ntarget or focused window, and `false` disables capture.\nThe niri window fallback shows a desktop notification and replaces the\nclipboard. We restore it only if it still holds the captured PNG."
+        },
+        "screenshot_file_path": {
+          "description": "Save the post-action screenshot to this absolute path instead of\nreturning it as image content; needs screenshot_after. The parent\ndirectory must exist, and the extension must match format (.png, or\n.jpg/.jpeg for jpeg). The file must not exist: file output creates a\nnew file and never replaces one. Refused over HTTP (mcp --listen). A\nfailed write is reported in screenshot_error, and the action's ok stays\ntrue.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "snapshot_id": {
+          "default": null,
+          "description": "snapshot_id of the get_app_state or include_tree result the\nelement_index or selector comes from. If a later snapshot replaced\nit, the call is refused before any input. Without it, the element\nresolves in the latest snapshot.",
           "type": [
             "string",
             "null"
@@ -975,6 +1654,7 @@ export const GENERATED_MCP_TOOLS =
         },
         "states": {
           "default": [],
+          "description": "AT-SPI states the element must all have, case-insensitive (for\nexample focused, checked).",
           "items": {
             "type": "string"
           },
@@ -982,6 +1662,44 @@ export const GENERATED_MCP_TOOLS =
         },
         "text": {
           "default": null,
+          "description": "Case-insensitive substring of the element's text, name or description.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "tree_detail": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/NodeDetail"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Node encoding of the include_tree tree: \"minimal\", \"compact\" (the\ndefault) or \"full\". get_tree_page pages it in the same encoding."
+        },
+        "window_id": {
+          "default": null,
+          "description": "Window id from a recent list_windows. The first target field set\ndecides, in this order: window_id, pid, app_id, wm_class, window_title.",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "window_title": {
+          "default": null,
+          "description": "Window title substring, ignoring ASCII case. When several windows\nmatch, the first wins.\nThis tool names the field window_title; a title field is ignored.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "wm_class": {
+          "default": null,
+          "description": "Window manager class, an exact match ignoring ASCII case. When several\nwindows match, the first wins.",
           "type": [
             "string",
             "null"
@@ -999,38 +1717,239 @@ export const GENERATED_MCP_TOOLS =
       "openWorldHint": true,
       "readOnlyHint": false
     },
-    "description": "Press a key or chord, e.g. Enter, Escape, Tab, ArrowDown, Ctrl+L, Ctrl+Shift+T (letters, digits, F1-F12, Home/End/PageUp/PageDown, Backspace, Delete, Space). Optional window target. Reports what changed.",
+    "description": "Press a key or key-combination on the keyboard, optionally after focusing a target window or terminal selector. Key grammar (case-insensitive; hyphens/spaces ignored): combos join with '+', e.g. Ctrl+L or Ctrl+Shift+T. Modifiers: ctrl/control, alt/option, shift, meta/super/cmd/command. Named keys: enter/return, kp_enter (keypad Enter), escape/esc, tab, backspace, delete/del, space, home, end, pageup, pagedown, arrowleft/left, arrowright/right, arrowup/up, arrowdown/down, f1-f12. Plus single US letters a-z and digits 0-9. Anything else returns an error (never silently dropped). With PIXELFLUX_CU and PIXELFLUX_CU_TOKEN set, chords go to pixelflux. An unreachable pixelflux falls through to the routes below; a pixelflux error does not. On X11, chords go through xdotool (XTEST), or ydotool when xdotool is missing or cannot start. On Wayland, chords are sent through an active remote desktop portal keyboard session when one is available (or when ydotool is absent), falling back to ydotool otherwise. When ydotool is absent and the session has no RemoteDesktop portal (for example wlroots compositors) or CreateSession fails before any consent dialog, chords go through wtype instead; a request the user cancels in the portal dialog is never replayed. Portal chords send modifiers and named keys as keysyms so remapped keys (e.g. Caps Lock swapped with Control) follow the active keymap; letters and digits are physical US positions. On KDE Plasma and COSMIC every key in a portal chord is a physical keycode, so a remapped modifier key is not followed there. Note: compositor-level shortcuts (e.g. Super+Up) may be consumed by GNOME before reaching the app. Pass delivery=\"background\" (the default when an element or browser_tab is named) to leave the user's keyboard focus alone: input goes to a named element through AT-SPI, to a browser tab over a DevTools port the user opened (COMPUTER_USE_LINUX_DEVTOOLS), or to a terminal's program through tmux; when no route serves the target (the reason says which setting or desktop would open one), the first such call in a server session sends nothing and returns a notice (background.retry_to_continue=true); repeating it, and every later such call, goes through normal focused input and reports background.used=false. The result's background field names the route used. On an element, only keys that mean an action map (Enter or space on a button or menu item, space on a check box, radio button or toggle, Enter on a link or a single-line field with an activate action); others have no route there. Pass screenshot_after (true, \"screen\", or \"window\") or include_tree=true to return post-action observation in the same result.",
     "inputSchema": {
+      "$defs": {
+        "KeyboardDelivery": {
+          "description": "How type_text and press_key deliver input.",
+          "oneOf": [
+            {
+              "const": "focus",
+              "description": "Focus the target window, then type into it.",
+              "type": "string"
+            },
+            {
+              "const": "background",
+              "description": "Leave the user's keyboard focus alone and deliver through a route the\ncall names.",
+              "type": "string"
+            }
+          ]
+        },
+        "NodeDetail": {
+          "description": "How much of each node a result carries.",
+          "oneOf": [
+            {
+              "const": "minimal",
+              "description": "index, role, name, text that differs from the name, a value, and only\nthe states that tell nodes apart (focused, checked, expanded, ...).\nThe smallest encoding; element_index actions work on it unchanged.",
+              "type": "string"
+            },
+            {
+              "const": "compact",
+              "description": "Empty and default fields left out; actions by name.",
+              "type": "string"
+            },
+            {
+              "const": "full",
+              "description": "Every field, with action descriptions and keybindings.",
+              "type": "string"
+            }
+          ]
+        },
+        "ScreenshotOutputFormat": {
+          "enum": [
+            "png",
+            "jpeg"
+          ],
+          "type": "string"
+        }
+      },
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "properties": {
         "app_id": {
           "default": null,
+          "description": "Application id, ignoring ASCII case: the full desktop id, or its last\ndot-separated segment outside a terminal match. A segment that matches several apps is\nrejected.",
           "type": [
             "string",
             "null"
           ]
         },
-        "key": {
-          "type": "string"
-        },
-        "observe": {
+        "browser_tab": {
           "default": null,
-          "description": "false skips the report of what changed (default true).",
+          "description": "Background delivery to a browser tab over DevTools: a target id, or a\ncase-insensitive substring of one page's URL or title. Needs\nCOMPUTER_USE_LINUX_DEVTOOLS (the loopback port of a browser the user\nstarted with --remote-debugging-port, or its DevToolsActivePort\nfile). Input goes to the tab's focused element.",
           "type": [
-            "boolean",
+            "string",
             "null"
           ]
         },
-        "pid": {
+        "delivery": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/KeyboardDelivery"
+            },
+            {
+              "type": "null"
+            }
+          ],
           "default": null,
+          "description": "\"focus\" focuses the target window and types into it. \"background\"\nleaves the user's keyboard focus where it is and delivers through the\nroute the call names: an element (element_index, element_identifier\nor role/name/states), a browser_tab, or a terminal (tty, terminal_pid,\nterminal_command, terminal_cwd, or a terminal window) whose program\nruns in tmux. When no route serves the target, the first such call in\na server session sends nothing and returns a notice; repeated, and\nfor every later such call, the input goes through normal focused\ninput (an element gets keyboard focus first, a browser_tab targets\nthe one window whose title contains it). A wrong or ambiguous target is still an\nerror. Default: \"background\" when an element or browser_tab is named,\nelse \"focus\"."
+        },
+        "element_identifier": {
+          "default": null,
+          "description": "A node's object_ref from get_app_state or get_tree_page, for\nbackground delivery to that element. Wins over element_index and the\nselectors.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "element_index": {
+          "default": null,
+          "description": "Background delivery to an element: its element_index from the latest\nget_app_state or include_tree snapshot. type_text inserts at its caret\n(or end) through AT-SPI EditableText and reads it back; press_key runs\nthe AT-SPI action the key means (Enter or space on a button or menu\nitem, space on a check box, radio button or toggle, Enter on a link\nor on a single-line field with an activate action).",
           "minimum": 0,
           "type": [
             "integer",
             "null"
           ]
         },
+        "format": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ScreenshotOutputFormat"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Post-action screenshot image format (default png). Use jpeg with quality to trade exact pixels for smaller payloads."
+        },
+        "include_tree": {
+          "description": "Include a fresh compacted AT-SPI accessibility tree snapshot after the action (default false). Also refreshes cached element_index values.\nIt reads at most 1000 nodes and depth 32; when accessibility_tree_truncated\nis true, call get_app_state with a higher max_nodes.",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "key": {
+          "description": "Key or chord in the grammar the tool description gives, for example\nEnter or Ctrl+Shift+T.",
+          "type": "string"
+        },
+        "max_bytes": {
+          "description": "Maximum returned post-action screenshot image bytes before base64 (default 2 MiB, hard-capped).",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "max_height": {
+          "description": "Maximum returned post-action screenshot height in pixels (default 1920, hard-capped).",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "max_tree_bytes": {
+          "description": "Most bytes of include_tree nodes to return inline. 0 returns none: the\nwhole tree is still cached, so get_tree_page searches it and\nelement_index actions work on it. The action's own result is unchanged.",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "max_width": {
+          "description": "Maximum returned post-action screenshot width in pixels (default 1920, hard-capped).",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "name": {
+          "default": null,
+          "description": "Background delivery to the element whose accessible name contains\nthis, ignoring case.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "pid": {
+          "default": null,
+          "description": "Process id. It must match exactly one window.",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "quality": {
+          "description": "JPEG quality from 1 to 95 (default 80) for post-action screenshots. Ignored for png.",
+          "maximum": 95,
+          "minimum": 1,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "role": {
+          "default": null,
+          "description": "Background delivery to the element whose AT-SPI role contains this,\nignoring case (with name and states, it must match one element).",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "scale": {
+          "description": "Additional downscale factor from 0.0 to 1.0, applied before max dimensions.",
+          "format": "float",
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "screenshot_after": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "enum": [
+                "window",
+                "screen"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "After the action, `true` or `\"screen\"` captures the desktop, `\"window\"` the\ntarget or focused window, and `false` disables capture.\nThe niri window fallback shows a desktop notification and replaces the\nclipboard. We restore it only if it still holds the captured PNG."
+        },
+        "screenshot_file_path": {
+          "description": "Save the post-action screenshot to this absolute path instead of\nreturning it as image content; needs screenshot_after. The parent\ndirectory must exist, and the extension must match format (.png, or\n.jpg/.jpeg for jpeg). The file must not exist: file output creates a\nnew file and never replaces one. Refused over HTTP (mcp --listen). A\nfailed write is reported in screenshot_error, and the action's ok stays\ntrue.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "snapshot_id": {
+          "default": null,
+          "description": "snapshot_id of the result element_index or the selector comes from.\nIf a later snapshot replaced it, the call is refused before input.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "states": {
+          "default": [],
+          "description": "AT-SPI states the background target element must all have.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
         "terminal_command": {
           "default": null,
+          "description": "Substring of the command name or command line of a terminal's shell\nor foreground process, ignoring ASCII case.",
           "type": [
             "string",
             "null"
@@ -1038,6 +1957,7 @@ export const GENERATED_MCP_TOOLS =
         },
         "terminal_cwd": {
           "default": null,
+          "description": "Working directory of a terminal's shell or foreground process: an\nabsolute path, or a trailing path such as project/src.",
           "type": [
             "string",
             "null"
@@ -1045,6 +1965,7 @@ export const GENERATED_MCP_TOOLS =
         },
         "terminal_pid": {
           "default": null,
+          "description": "Pid of the shell or foreground process on a terminal's tty, not the\nterminal emulator (use pid for that).",
           "minimum": 0,
           "type": [
             "integer",
@@ -1053,13 +1974,26 @@ export const GENERATED_MCP_TOOLS =
         },
         "title": {
           "default": null,
+          "description": "Window title substring, ignoring ASCII case. When several windows\nmatch outside a terminal match, the first wins.",
           "type": [
             "string",
             "null"
           ]
         },
+        "tree_detail": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/NodeDetail"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Node encoding of the include_tree tree: \"minimal\", \"compact\" (the\ndefault) or \"full\". get_tree_page pages it in the same encoding."
+        },
         "tty": {
           "default": null,
+          "description": "Terminal tty: /dev/pts/N, pts/N or N.",
           "type": [
             "string",
             "null"
@@ -1067,6 +2001,8 @@ export const GENERATED_MCP_TOOLS =
         },
         "window_id": {
           "default": null,
+          "description": "Window id from a recent list_windows. The first target field set\ndecides, in this order: window_id, terminal fields, pid, app_id,\nwm_class, title. With a terminal field, pid, app_id, wm_class and title\nonly narrow the terminal match, which must name one window.",
+          "maximum": 9007199254740991,
           "minimum": 0,
           "type": [
             "integer",
@@ -1075,6 +2011,7 @@ export const GENERATED_MCP_TOOLS =
         },
         "wm_class": {
           "default": null,
+          "description": "Window manager class, an exact match ignoring ASCII case. When several\nwindows match outside a terminal match, the first wins.",
           "type": [
             "string",
             "null"
@@ -1092,33 +2029,368 @@ export const GENERATED_MCP_TOOLS =
     "annotations": {
       "destructiveHint": false,
       "idempotentHint": true,
-      "openWorldHint": true,
-      "readOnlyHint": true
+      "openWorldHint": false,
+      "readOnlyHint": false
     },
-    "description": "Fetch a public web page (http/https) and return its readable text: title, headings, paragraphs, list items and links as [text](href). No browser, no cookies or logins; private, local and tailnet addresses are refused. Use get_app_state for pages that need the user's session.",
+    "description": "Close this server's RemoteDesktop portal session and delete its saved grant, so the next action through the portal opens a new portal dialog. Use it when a pointer action is refused because the session shares only some monitors: after the reset, share every monitor the task needs in the new dialog. devices picks what to reset: \"pointer\" (default; the pointer session is the only one that selects monitors), \"keyboard\" (the keyboard and keyboard+clipboard sessions), or \"all\". The saved grant is the restore token kept with COMPUTER_USE_LINUX_PERSIST_REMOTE_DESKTOP=1. Sends no input and does not restart the server.",
     "inputSchema": {
+      "$defs": {
+        "PortalResetDevices": {
+          "description": "Which RemoteDesktop portal sessions reset_portal_session closes.",
+          "oneOf": [
+            {
+              "const": "pointer",
+              "description": "The pointer session, the only one that selects monitors.",
+              "type": "string"
+            },
+            {
+              "const": "keyboard",
+              "description": "The keyboard and keyboard+clipboard sessions.",
+              "type": "string"
+            },
+            {
+              "const": "all",
+              "description": "Pointer, keyboard and keyboard+clipboard.",
+              "type": "string"
+            }
+          ]
+        }
+      },
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "properties": {
-        "max_chars": {
+        "devices": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/PortalResetDevices"
+            },
+            {
+              "type": "null"
+            }
+          ],
           "default": null,
-          "description": "Characters of text to return (default 20000).",
+          "description": "\"pointer\" (default), \"keyboard\" or \"all\"."
+        }
+      },
+      "type": "object"
+    },
+    "name": "reset_portal_session"
+  },
+  {
+    "annotations": {
+      "destructiveHint": false,
+      "idempotentHint": true,
+      "openWorldHint": true,
+      "readOnlyHint": false
+    },
+    "description": "Resize a window in desktop pixels, unmaximizing it first if needed. Useful to fit a window fully on-screen. Through the computer-use-linux GNOME Shell extension, width and height set the frame; through a generic X11/EWMH window manager (wmctrl), they set the client area, and decorations add to it. Other window backends refuse it. Pass screenshot_after (true, \"screen\", or \"window\") or include_tree=true to return post-action observation in the same result.",
+    "inputSchema": {
+      "$defs": {
+        "NodeDetail": {
+          "description": "How much of each node a result carries.",
+          "oneOf": [
+            {
+              "const": "minimal",
+              "description": "index, role, name, text that differs from the name, a value, and only\nthe states that tell nodes apart (focused, checked, expanded, ...).\nThe smallest encoding; element_index actions work on it unchanged.",
+              "type": "string"
+            },
+            {
+              "const": "compact",
+              "description": "Empty and default fields left out; actions by name.",
+              "type": "string"
+            },
+            {
+              "const": "full",
+              "description": "Every field, with action descriptions and keybindings.",
+              "type": "string"
+            }
+          ]
+        },
+        "ScreenshotOutputFormat": {
+          "enum": [
+            "png",
+            "jpeg"
+          ],
+          "type": "string"
+        }
+      },
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "properties": {
+        "app_id": {
+          "default": null,
+          "description": "Application id, ignoring ASCII case: the full desktop id, or its last\ndot-separated segment outside a terminal match. A segment that matches several apps is\nrejected.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "format": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ScreenshotOutputFormat"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Post-action screenshot image format (default png). Use jpeg with quality to trade exact pixels for smaller payloads."
+        },
+        "height": {
+          "description": "New height in desktop pixels: the frame through the GNOME Shell\nextension, the client area on X11/EWMH.",
+          "format": "int32",
+          "type": "integer"
+        },
+        "include_tree": {
+          "description": "Include a fresh compacted AT-SPI accessibility tree snapshot after the action (default false). Also refreshes cached element_index values.\nIt reads at most 1000 nodes and depth 32; when accessibility_tree_truncated\nis true, call get_app_state with a higher max_nodes.",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "max_bytes": {
+          "description": "Maximum returned post-action screenshot image bytes before base64 (default 2 MiB, hard-capped).",
           "minimum": 0,
           "type": [
             "integer",
             "null"
           ]
         },
-        "url": {
-          "description": "http(s) URL of a public page.",
-          "type": "string"
+        "max_height": {
+          "description": "Maximum returned post-action screenshot height in pixels (default 1920, hard-capped).",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "max_tree_bytes": {
+          "description": "Most bytes of include_tree nodes to return inline. 0 returns none: the\nwhole tree is still cached, so get_tree_page searches it and\nelement_index actions work on it. The action's own result is unchanged.",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "max_width": {
+          "description": "Maximum returned post-action screenshot width in pixels (default 1920, hard-capped).",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "pid": {
+          "default": null,
+          "description": "Process id. It must match exactly one window.",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "quality": {
+          "description": "JPEG quality from 1 to 95 (default 80) for post-action screenshots. Ignored for png.",
+          "maximum": 95,
+          "minimum": 1,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "scale": {
+          "description": "Additional downscale factor from 0.0 to 1.0, applied before max dimensions.",
+          "format": "float",
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "screenshot_after": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "enum": [
+                "window",
+                "screen"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "After the action, `true` or `\"screen\"` captures the desktop, `\"window\"` the\ntarget or focused window, and `false` disables capture.\nThe niri window fallback shows a desktop notification and replaces the\nclipboard. We restore it only if it still holds the captured PNG."
+        },
+        "screenshot_file_path": {
+          "description": "Save the post-action screenshot to this absolute path instead of\nreturning it as image content; needs screenshot_after. The parent\ndirectory must exist, and the extension must match format (.png, or\n.jpg/.jpeg for jpeg). The file must not exist: file output creates a\nnew file and never replaces one. Refused over HTTP (mcp --listen). A\nfailed write is reported in screenshot_error, and the action's ok stays\ntrue.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "terminal_command": {
+          "default": null,
+          "description": "Substring of the command name or command line of a terminal's shell\nor foreground process, ignoring ASCII case.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "terminal_cwd": {
+          "default": null,
+          "description": "Working directory of a terminal's shell or foreground process: an\nabsolute path, or a trailing path such as project/src.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "terminal_pid": {
+          "default": null,
+          "description": "Pid of the shell or foreground process on a terminal's tty, not the\nterminal emulator (use pid for that).",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "title": {
+          "default": null,
+          "description": "Window title substring, ignoring ASCII case. When several windows\nmatch outside a terminal match, the first wins.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "tree_detail": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/NodeDetail"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Node encoding of the include_tree tree: \"minimal\", \"compact\" (the\ndefault) or \"full\". get_tree_page pages it in the same encoding."
+        },
+        "tty": {
+          "default": null,
+          "description": "Terminal tty: /dev/pts/N, pts/N or N.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "width": {
+          "description": "New width in desktop pixels: the frame through the GNOME Shell\nextension, the client area on X11/EWMH.",
+          "format": "int32",
+          "type": "integer"
+        },
+        "window_id": {
+          "default": null,
+          "description": "Window id from a recent list_windows. The first target field set\ndecides, in this order: window_id, terminal fields, pid, app_id,\nwm_class, title. With a terminal field, pid, app_id, wm_class and title\nonly narrow the terminal match, which must name one window.",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "wm_class": {
+          "default": null,
+          "description": "Window manager class, an exact match ignoring ASCII case. When several\nwindows match outside a terminal match, the first wins.",
+          "type": [
+            "string",
+            "null"
+          ]
         }
       },
       "required": [
-        "url"
+        "width",
+        "height"
       ],
       "type": "object"
     },
-    "name": "scrape"
+    "name": "resize_window"
+  },
+  {
+    "annotations": {
+      "destructiveHint": true,
+      "idempotentHint": false,
+      "openWorldHint": true,
+      "readOnlyHint": false
+    },
+    "description": "Execute an ordered sequence of desktop actions (click, type_text, press_key, set_value, scroll, drag, activate_window, get_app_state, screenshot, or sleep_ms) strictly sequentially in a single tool call. Keeps the AT-SPI snapshot_id cache warm and propagates snapshot_id across steps by default. Stops on the first error unless stop_on_error=false, and returns compact step results plus up to the last 2 captured screenshots.",
+    "inputSchema": {
+      "$defs": {
+        "BatchStep": {
+          "properties": {
+            "args": {
+              "default": null,
+              "description": "JSON object of arguments for `tool`."
+            },
+            "sleep_ms": {
+              "default": null,
+              "description": "Pause for this many milliseconds (0 to 30000) instead of calling a tool.",
+              "minimum": 0,
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
+            "tool": {
+              "default": null,
+              "description": "Name of a computer-use-linux tool to invoke (e.g. click, type_text, press_key, set_value, scroll, get_app_state, screenshot).\nOmit when using `sleep_ms`.",
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          "type": "object"
+        }
+      },
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "properties": {
+        "auto_snapshot_id": {
+          "default": null,
+          "description": "Automatically pass the latest `snapshot_id` returned by `get_app_state` or `include_tree` to subsequent element-targeted steps that omit `snapshot_id` (default true).",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "delay_ms": {
+          "default": null,
+          "description": "Optional delay in milliseconds inserted between steps (default 0, max 5000).",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "steps": {
+          "description": "Ordered list of desktop steps (1 to 100) executed strictly sequentially.",
+          "items": {
+            "$ref": "#/$defs/BatchStep"
+          },
+          "type": "array"
+        },
+        "stop_on_error": {
+          "default": null,
+          "description": "Stop immediately on the first failed step (default true).",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "steps"
+      ],
+      "type": "object"
+    },
+    "name": "run_batch"
   },
   {
     "annotations": {
@@ -1127,7 +2399,7 @@ export const GENERATED_MCP_TOOLS =
       "openWorldHint": true,
       "readOnlyHint": false
     },
-    "description": "Capture the screen, or a focused window with a window target, as an image. The caption gives scale: click x/y = image pixel / scale.",
+    "description": "Capture the screen and return it as a viewable, size-bounded image. Optionally target a window (window_id/pid/wm_class/title/app_id): the window is raised to the front and the image is cropped before any resize; on niri with no forced screenshot backend, a target without usable bounds uses screenshot-window, which shows a desktop notification on every call and replaces the clipboard (restored only if it still contains the captured PNG; clipboard_note in the caption says when it was not); outside Hyprland background mode and niri, a target without known bounds is refused, so pass full_screen=true there. Pass monitor (a 0-based index in reading order: rows of monitors top to bottom, each row left to right) instead to capture one monitor at its own resolution, so a wide multi-monitor span is not shrunk to fit max_width; the caption then adds monitor, monitor_count, monitor_x and monitor_y, the monitor's origin in full-desktop click coordinates. Returns the image plus a JSON caption with returned and coordinate dimensions, scale, format, quality, source, cropped_to_window, and window_title. The crop origin is not reported; use relative=true on click or scroll for window-relative input. Callers can request jpeg/quality for compression before resizing. Pass screenshot_file_path (an absolute path to a new file, stdio only; an existing path is refused) to save the image there instead: the result is then only the caption, with file_path.",
     "inputSchema": {
       "$defs": {
         "ScreenshotOutputFormat": {
@@ -1140,11 +2412,11 @@ export const GENERATED_MCP_TOOLS =
       },
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "properties": {
-        "annotate": {
+        "app_id": {
           "default": null,
-          "description": "Draw a box and the element id `[n]` over each actionable element of the\nlast get_app_state, to act by id on what the image shows.",
+          "description": "Application id, ignoring ASCII case: the full desktop id, or its last\ndot-separated segment. A segment that matches several apps is\nrejected.",
           "type": [
-            "boolean",
+            "string",
             "null"
           ]
         },
@@ -1168,6 +2440,24 @@ export const GENERATED_MCP_TOOLS =
             "null"
           ]
         },
+        "max_bytes": {
+          "default": null,
+          "description": "Maximum returned screenshot image bytes before base64 (default 2 MiB, hard-capped).",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "max_height": {
+          "default": null,
+          "description": "Maximum returned screenshot height in pixels (default 1920, hard-capped).",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
         "max_width": {
           "default": null,
           "description": "Maximum returned screenshot width in pixels (default 1920, hard-capped).",
@@ -1177,16 +2467,62 @@ export const GENERATED_MCP_TOOLS =
             "null"
           ]
         },
-        "pid": {
+        "monitor": {
           "default": null,
+          "description": "Capture one monitor: its 0-based index in reading order. Monitors\nwhose vertical ranges overlap form a row; rows go top to bottom and\neach row left to right, so side-by-side monitors are numbered left to\nright even when they are not top-aligned. The desktop is captured and cropped to\nthat monitor before any resize, so a multi-monitor span is not shrunk\nto fit max_width. The caption reports monitor, monitor_count,\nmonitor_x and monitor_y, the monitor's origin in full-desktop\ncoordinates: image pixel (px, py) is click x = monitor_x + px / scale,\ny = monitor_y + py / scale. Not combined with a window target. Refused\nwhen the monitor layout cannot be read.",
           "minimum": 0,
           "type": [
             "integer",
             "null"
           ]
         },
+        "pid": {
+          "default": null,
+          "description": "Process id. It must match exactly one window.",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "quality": {
+          "default": null,
+          "description": "JPEG quality from 1 to 95 (default 80). Ignored for png.",
+          "maximum": 95,
+          "minimum": 1,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "raise_window": {
+          "default": null,
+          "description": "Raise the targeted window before capture (default true). Ignored without\na window target. On Umbriel, `raise_window=false` captures unfocused,\noccluded, or hidden-workspace windows directly via `grim -T`\n(`umbriel-grim-toplevel`) when `grim` is installed and no screenshot\nbackend is forced.",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "scale": {
+          "default": null,
+          "description": "Additional downscale factor from 0.0 to 1.0, applied before max dimensions.",
+          "format": "float",
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "screenshot_file_path": {
+          "default": null,
+          "description": "Save the image to this absolute path instead of returning it as image\ncontent; the caption's file_path then names it. The parent directory\nmust exist, and the extension must match format (.png, or .jpg/.jpeg for\njpeg). The file must not exist: file output creates a new file and\nnever replaces one. Refused over HTTP (mcp --listen).",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "title": {
           "default": null,
+          "description": "Window title substring, ignoring ASCII case. When several windows\nmatch, the first wins.",
           "type": [
             "string",
             "null"
@@ -1194,9 +2530,19 @@ export const GENERATED_MCP_TOOLS =
         },
         "window_id": {
           "default": null,
+          "description": "Window id from a recent list_windows. The first target field set\ndecides, in this order: window_id, pid, app_id, wm_class, title.",
+          "maximum": 9007199254740991,
           "minimum": 0,
           "type": [
             "integer",
+            "null"
+          ]
+        },
+        "wm_class": {
+          "default": null,
+          "description": "Window manager class, an exact match ignoring ASCII case. When several\nwindows match, the first wins.",
+          "type": [
+            "string",
             "null"
           ]
         }
@@ -1212,80 +2558,140 @@ export const GENERATED_MCP_TOOLS =
       "openWorldHint": true,
       "readOnlyHint": false
     },
-    "description": "Scroll at an element (element_index), a point, or a window's centre. scroll(element_index=n) brings an off-screen element into view. until={role,name,text} keeps scrolling (virtualized/long lists) until a match is rendered, brings it into view and returns its line; with no direction it searches down, then up. Reports what changed.",
+    "description": "Scroll an element, window, or point in a direction by a number of pages (5 wheel notches per page). With a window target and no x/y/element_index, scrolls at the centre of the targeted window; with no point or target, at the current pointer. A window target is raised and focused first; nothing is sent when focus cannot be verified. With delivery=\"background\", the point goes to the target window, in screenshot capture pixels or window-relative with relative=true, through a pointer of the server's own where the desktop has one, and the user's pointer stays where it is. Pass screenshot_after (true, \"screen\", or \"window\") or include_tree=true to return post-action observation in the same result.",
     "inputSchema": {
       "$defs": {
-        "ElementQuery": {
-          "description": "Filter for `find_elements` and `wait_for`. Every given field must match;\nstring fields are case-insensitive substrings.",
-          "properties": {
-            "name": {
-              "default": null,
-              "description": "Name substring.",
-              "type": [
-                "string",
-                "null"
-              ]
+        "KeyboardDelivery": {
+          "description": "How type_text and press_key deliver input.",
+          "oneOf": [
+            {
+              "const": "focus",
+              "description": "Focus the target window, then type into it.",
+              "type": "string"
             },
-            "role": {
-              "default": null,
-              "description": "Role substring, e.g. button, entry, link, check box.",
-              "type": [
-                "string",
-                "null"
-              ]
-            },
-            "states": {
-              "default": null,
-              "description": "Required states, e.g. [\"checked\"].",
-              "items": {
-                "type": "string"
-              },
-              "type": [
-                "array",
-                "null"
-              ]
-            },
-            "text": {
-              "default": null,
-              "description": "Substring of the name, description, text or value.",
-              "type": [
-                "string",
-                "null"
-              ]
+            {
+              "const": "background",
+              "description": "Leave the user's keyboard focus alone and deliver through a route the\ncall names.",
+              "type": "string"
             }
-          },
-          "type": "object"
+          ]
+        },
+        "NodeDetail": {
+          "description": "How much of each node a result carries.",
+          "oneOf": [
+            {
+              "const": "minimal",
+              "description": "index, role, name, text that differs from the name, a value, and only\nthe states that tell nodes apart (focused, checked, expanded, ...).\nThe smallest encoding; element_index actions work on it unchanged.",
+              "type": "string"
+            },
+            {
+              "const": "compact",
+              "description": "Empty and default fields left out; actions by name.",
+              "type": "string"
+            },
+            {
+              "const": "full",
+              "description": "Every field, with action descriptions and keybindings.",
+              "type": "string"
+            }
+          ]
+        },
+        "ScreenshotOutputFormat": {
+          "enum": [
+            "png",
+            "jpeg"
+          ],
+          "type": "string"
         }
       },
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "properties": {
-        "direction": {
+        "app_id": {
           "default": null,
-          "description": "up, down, left or right (default down; with until and no direction,\ndown to the end, then up past the start).",
+          "description": "Application id, ignoring ASCII case: the full desktop id, or its last\ndot-separated segment. A segment that matches several apps is\nrejected.",
           "type": [
             "string",
             "null"
           ]
         },
+        "delivery": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/KeyboardDelivery"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "\"background\" sends the input through the agent's own pointer, so the\nuser's pointer and keyboard focus stay where they are: on X11 without\na window manager (an XInput 2 master pointer) and on sway 1.10 or later\n(a transient seat). On GNOME and KDE Plasma Wayland a virtual pen (a touch pan for\nscroll) leaves the user's pointer alone, but a click still focuses the\nwindow, and apps without tablet support ignore it. Needs a window\ntarget and x and y over that window, in screenshot capture pixels or,\nwith relative=true, from the window screenshot's crop origin; an\nelement has no background route. Elsewhere the\nfirst such call in a server session sends nothing and returns a\nnotice; repeated, and for every later such call, it goes through the\nuser's pointer as with \"focus\". Default: \"focus\"."
+        },
+        "direction": {
+          "description": "up, down, left or right (case-insensitive).",
+          "type": "string"
+        },
         "element_index": {
           "default": null,
-          "description": "Element id `[n]` from any earlier result.",
+          "description": "Element index from the latest get_app_state or include_tree snapshot.",
           "minimum": 0,
           "type": [
             "integer",
             "null"
           ]
         },
-        "observe": {
-          "default": null,
-          "description": "false skips the report of what changed (default true).",
+        "format": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ScreenshotOutputFormat"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Post-action screenshot image format (default png). Use jpeg with quality to trade exact pixels for smaller payloads."
+        },
+        "include_tree": {
+          "description": "Include a fresh compacted AT-SPI accessibility tree snapshot after the action (default false). Also refreshes cached element_index values.\nIt reads at most 1000 nodes and depth 32; when accessibility_tree_truncated\nis true, call get_app_state with a higher max_nodes.",
           "type": [
             "boolean",
             "null"
           ]
         },
+        "max_bytes": {
+          "description": "Maximum returned post-action screenshot image bytes before base64 (default 2 MiB, hard-capped).",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "max_height": {
+          "description": "Maximum returned post-action screenshot height in pixels (default 1920, hard-capped).",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "max_tree_bytes": {
+          "description": "Most bytes of include_tree nodes to return inline. 0 returns none: the\nwhole tree is still cached, so get_tree_page searches it and\nelement_index actions work on it. The action's own result is unchanged.",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "max_width": {
+          "description": "Maximum returned post-action screenshot width in pixels (default 1920, hard-capped).",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
         "pages": {
           "default": null,
+          "description": "Distance in pages (default 1), 5 wheel notches each. The sign is\nignored (direction sets it), and any value sends at least one notch.",
           "format": "double",
           "maximum": 100,
           "minimum": -100,
@@ -1296,7 +2702,17 @@ export const GENERATED_MCP_TOOLS =
         },
         "pid": {
           "default": null,
+          "description": "Process id. It must match exactly one window.",
           "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "quality": {
+          "description": "JPEG quality from 1 to 95 (default 80) for post-action screenshots. Ignored for png.",
+          "maximum": 95,
+          "minimum": 1,
           "type": [
             "integer",
             "null"
@@ -1304,34 +2720,93 @@ export const GENERATED_MCP_TOOLS =
         },
         "relative": {
           "default": null,
-          "description": "x/y are relative to the targeted window's screenshot.",
+          "description": "Interpret `x`/`y` from the clipped window screenshot crop origin, in\ncoordinate pixels before preview resizing. Divide preview pixels by its\nscale first. This is not a toolkit widget or raw GDK surface origin.\nRequires a window target; missing targets are rejected.",
           "type": [
             "boolean",
             "null"
           ]
         },
-        "until": {
+        "scale": {
+          "description": "Additional downscale factor from 0.0 to 1.0, applied before max dimensions.",
+          "format": "float",
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "screenshot_after": {
           "anyOf": [
             {
-              "$ref": "#/$defs/ElementQuery"
+              "type": "boolean"
+            },
+            {
+              "enum": [
+                "window",
+                "screen"
+              ],
+              "type": "string"
             },
             {
               "type": "null"
             }
           ],
+          "description": "After the action, `true` or `\"screen\"` captures the desktop, `\"window\"` the\ntarget or focused window, and `false` disables capture.\nThe niri window fallback shows a desktop notification and replaces the\nclipboard. We restore it only if it still holds the captured PNG."
+        },
+        "screenshot_file_path": {
+          "description": "Save the post-action screenshot to this absolute path instead of\nreturning it as image content; needs screenshot_after. The parent\ndirectory must exist, and the extension must match format (.png, or\n.jpg/.jpeg for jpeg). The file must not exist: file output creates a\nnew file and never replaces one. Refused over HTTP (mcp --listen). A\nfailed write is reported in screenshot_error, and the action's ok stays\ntrue.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "snapshot_id": {
           "default": null,
-          "description": "Keep scrolling (at most a page, about 60% of the scrolled area, per\nstep) until an element matching this is rendered, then bring it into\nview (or the end, or 80 scrolls each way); returns its line."
+          "description": "snapshot_id of the get_app_state or include_tree result the\nelement_index comes from. If a later snapshot replaced it, the call\nis refused before any input. Without it, the element resolves in the\nlatest snapshot.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "tree_detail": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/NodeDetail"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Node encoding of the include_tree tree: \"minimal\", \"compact\" (the\ndefault) or \"full\". get_tree_page pages it in the same encoding."
         },
         "window_id": {
           "default": null,
+          "description": "Window id from a recent list_windows. The first target field set\ndecides, in this order: window_id, pid, app_id, wm_class, window_title.",
+          "maximum": 9007199254740991,
           "minimum": 0,
           "type": [
             "integer",
             "null"
           ]
         },
+        "window_title": {
+          "default": null,
+          "description": "Window title substring, ignoring ASCII case. When several windows\nmatch, the first wins.\nThis tool names the field window_title; a title field is ignored.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "wm_class": {
+          "default": null,
+          "description": "Window manager class, an exact match ignoring ASCII case. When several\nwindows match, the first wins.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "x": {
           "default": null,
+          "description": "Point x to scroll at in raw screenshot capture pixels: the coordinate_width and\ncoordinate_height space. Divide preview pixels by the screenshot scale\nfirst. With relative=true, measured from the window screenshot's crop origin.\nWithout x/y or element_index, the target window's centre, or the pointer.",
           "format": "int32",
           "type": [
             "integer",
@@ -1340,6 +2815,7 @@ export const GENERATED_MCP_TOOLS =
         },
         "y": {
           "default": null,
+          "description": "Point y to scroll at in raw screenshot capture pixels: the coordinate_width and\ncoordinate_height space. Divide preview pixels by the screenshot scale\nfirst. With relative=true, measured from the window screenshot's crop origin.",
           "format": "int32",
           "type": [
             "integer",
@@ -1347,6 +2823,9 @@ export const GENERATED_MCP_TOOLS =
           ]
         }
       },
+      "required": [
+        "direction"
+      ],
       "type": "object"
     },
     "name": "scroll"
@@ -1358,12 +2837,50 @@ export const GENERATED_MCP_TOOLS =
       "openWorldHint": true,
       "readOnlyHint": false
     },
-    "description": "Set a field and read it back: text for text fields (\"\" clears; non-ASCII and multi-line text is pasted in one piece, so \"\\n\" is a line break in text areas and rich-text editors and never presses Enter; single-line inputs refuse it), the option name for combo boxes, selects and radio groups, \"true\"/\"false\" for check boxes and radios. ok only when the field then holds the value. Reports what changed.",
+    "description": "Set the value of a settable accessibility element selected by index, identifier, or semantic selector. Editable-text writes are verified by exact readback; password fields are explicitly unverifiable. Pass the target app (pid, window_id, app_id, wm_class, or window_title, as for click) to refuse an element_index or selector from another app's or window's get_app_state snapshot, and an element_identifier owned by another pid; the window is not focused. Pass screenshot_after (true, \"screen\", or \"window\") or include_tree=true to return post-action observation in the same result.",
     "inputSchema": {
+      "$defs": {
+        "NodeDetail": {
+          "description": "How much of each node a result carries.",
+          "oneOf": [
+            {
+              "const": "minimal",
+              "description": "index, role, name, text that differs from the name, a value, and only\nthe states that tell nodes apart (focused, checked, expanded, ...).\nThe smallest encoding; element_index actions work on it unchanged.",
+              "type": "string"
+            },
+            {
+              "const": "compact",
+              "description": "Empty and default fields left out; actions by name.",
+              "type": "string"
+            },
+            {
+              "const": "full",
+              "description": "Every field, with action descriptions and keybindings.",
+              "type": "string"
+            }
+          ]
+        },
+        "ScreenshotOutputFormat": {
+          "enum": [
+            "png",
+            "jpeg"
+          ],
+          "type": "string"
+        }
+      },
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "properties": {
+        "app_id": {
+          "default": null,
+          "description": "Application id, ignoring ASCII case: the full desktop id, or its last\ndot-separated segment. A segment that matches several apps is\nrejected.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "element_identifier": {
           "default": null,
+          "description": "A node's object_ref from get_app_state or get_tree_page. It names the\nAT-SPI object itself, not a snapshot index, and wins over element_index\nand the selectors.",
           "type": [
             "string",
             "null"
@@ -1371,7 +2888,57 @@ export const GENERATED_MCP_TOOLS =
         },
         "element_index": {
           "default": null,
-          "description": "Element id `[n]` from any earlier result.",
+          "description": "Element index from the latest get_app_state or include_tree snapshot.",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "format": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ScreenshotOutputFormat"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Post-action screenshot image format (default png). Use jpeg with quality to trade exact pixels for smaller payloads."
+        },
+        "include_tree": {
+          "description": "Include a fresh compacted AT-SPI accessibility tree snapshot after the action (default false). Also refreshes cached element_index values.\nIt reads at most 1000 nodes and depth 32; when accessibility_tree_truncated\nis true, call get_app_state with a higher max_nodes.",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "max_bytes": {
+          "description": "Maximum returned post-action screenshot image bytes before base64 (default 2 MiB, hard-capped).",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "max_height": {
+          "description": "Maximum returned post-action screenshot height in pixels (default 1920, hard-capped).",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "max_tree_bytes": {
+          "description": "Most bytes of include_tree nodes to return inline. 0 returns none: the\nwhole tree is still cached, so get_tree_page searches it and\nelement_index actions work on it. The action's own result is unchanged.",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "max_width": {
+          "description": "Maximum returned post-action screenshot width in pixels (default 1920, hard-capped).",
           "minimum": 0,
           "type": [
             "integer",
@@ -1380,21 +2947,74 @@ export const GENERATED_MCP_TOOLS =
         },
         "name": {
           "default": null,
+          "description": "Case-insensitive substring of the element's accessible name.",
           "type": [
             "string",
             "null"
           ]
         },
-        "observe": {
+        "pid": {
           "default": null,
-          "description": "false skips the report of what changed (default true).",
+          "description": "Process id of the target app: an element another process owns is\nrefused. With pid alone, no window is needed. When pid picks the window\n(with app_id, wm_class or window_title, or for\nscreenshot_after=\"window\"), it must match exactly one.",
+          "minimum": 0,
           "type": [
-            "boolean",
+            "integer",
+            "null"
+          ]
+        },
+        "quality": {
+          "description": "JPEG quality from 1 to 95 (default 80) for post-action screenshots. Ignored for png.",
+          "maximum": 95,
+          "minimum": 1,
+          "type": [
+            "integer",
             "null"
           ]
         },
         "role": {
           "default": null,
+          "description": "Case-insensitive substring of the element's AT-SPI role.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "scale": {
+          "description": "Additional downscale factor from 0.0 to 1.0, applied before max dimensions.",
+          "format": "float",
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "screenshot_after": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "enum": [
+                "window",
+                "screen"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "After the action, `true` or `\"screen\"` captures the desktop, `\"window\"` the\ntarget or focused window, and `false` disables capture.\nThe niri window fallback shows a desktop notification and replaces the\nclipboard. We restore it only if it still holds the captured PNG."
+        },
+        "screenshot_file_path": {
+          "description": "Save the post-action screenshot to this absolute path instead of\nreturning it as image content; needs screenshot_after. The parent\ndirectory must exist, and the extension must match format (.png, or\n.jpg/.jpeg for jpeg). The file must not exist: file output creates a\nnew file and never replaces one. Refused over HTTP (mcp --listen). A\nfailed write is reported in screenshot_error, and the action's ok stays\ntrue.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "snapshot_id": {
+          "default": null,
+          "description": "snapshot_id of the get_app_state or include_tree result the\nelement_index or selector comes from. If a later snapshot replaced\nit, the call is refused before any input. Without it, the element\nresolves in the latest snapshot.",
           "type": [
             "string",
             "null"
@@ -1402,6 +3022,7 @@ export const GENERATED_MCP_TOOLS =
         },
         "states": {
           "default": [],
+          "description": "AT-SPI states the element must all have, case-insensitive (for\nexample focused, checked).",
           "items": {
             "type": "string"
           },
@@ -1409,13 +3030,52 @@ export const GENERATED_MCP_TOOLS =
         },
         "text": {
           "default": null,
+          "description": "Case-insensitive substring of the element's text, name or description.",
           "type": [
             "string",
             "null"
           ]
         },
+        "tree_detail": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/NodeDetail"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Node encoding of the include_tree tree: \"minimal\", \"compact\" (the\ndefault) or \"full\". get_tree_page pages it in the same encoding."
+        },
         "value": {
+          "description": "A value that parses as a floating-point number (such as 5, -2.5, 1e3,\ninf or NaN, with no surrounding spaces) sets an element with the\nAT-SPI Value interface (slider, spin button). Otherwise the text\nreplaces an editable text element's contents. Text on a Value-only\nelement is refused.",
           "type": "string"
+        },
+        "window_id": {
+          "default": null,
+          "description": "Window id from a recent list_windows. The first target field set\ndecides, in this order: window_id, pid, app_id, wm_class, window_title.",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "window_title": {
+          "default": null,
+          "description": "Window title substring, ignoring ASCII case. When several windows\nmatch, the first wins.\nThis tool names the field window_title; a title field is ignored.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "wm_class": {
+          "default": null,
+          "description": "Window manager class, an exact match ignoring ASCII case. When several\nwindows match, the first wins.",
+          "type": [
+            "string",
+            "null"
+          ]
         }
       },
       "required": [
@@ -1427,17 +3087,118 @@ export const GENERATED_MCP_TOOLS =
   },
   {
     "annotations": {
+      "destructiveHint": false,
+      "idempotentHint": true,
+      "openWorldHint": false,
+      "readOnlyHint": false
+    },
+    "description": "Enable GNOME accessibility so Linux Computer Use can read AT-SPI trees: sets and reads back the toolkit-accessibility gsettings key when it is not already true, and requests runtime org.a11y.Status IsEnabled when the tree cannot be built or the key does not read back.",
+    "inputSchema": {
+      "properties": {},
+      "type": "object"
+    },
+    "name": "setup_accessibility"
+  },
+  {
+    "annotations": {
+      "destructiveHint": false,
+      "idempotentHint": true,
+      "openWorldHint": false,
+      "readOnlyHint": false
+    },
+    "description": "Install and enable the bundled GNOME Shell extension. GNOME Wayland needs it for exact window focus, move_window and resize_window, since Introspect cannot focus, move or resize windows (and recent GNOME blocks its window list too); every GNOME session needs it for the on-screen indicator. Ask the user to log out and back in when the result says a shell reload is required.",
+    "inputSchema": {
+      "properties": {},
+      "type": "object"
+    },
+    "name": "setup_window_targeting"
+  },
+  {
+    "annotations": {
       "destructiveHint": true,
       "idempotentHint": false,
       "openWorldHint": true,
       "readOnlyHint": false
     },
-    "description": "Type text into the focused element, or first into element_index/role/name or a window target. Non-ASCII text is pasted (Ctrl+Shift+V in terminals); newline presses Enter (a new line in text areas and editors; inside the text of a single-line input it is refused). To replace a field's content use set_value. Reports what changed.",
+    "description": "Type literal text using keyboard input, optionally after focusing a target window or terminal selector. Keyboard success confirms dispatch, not field-content verification; re-observe the target before retrying. On GNOME, when a configured keyboard layout group cannot type a character of the text, the text goes into the focused editable field of the verified target window through AT-SPI EditableText instead: inserted at the caret, replacing a selection, and reported as ok only when the field reads it back with the rest unchanged. Password fields, text with a newline, tab or other control character, and focus outside an editable field of that active window keep the refusal. Pass paste_fallback=true on GNOME Wayland to try AT-SPI first and use portal clipboard paste when no AT-SPI edit is possible; every offered clipboard MIME type is restored, a newer owner is left unchanged, and paste success confirms dispatch only. Pass delivery=\"background\" (the default when an element or browser_tab is named) to leave the user's keyboard focus alone: input goes to a named element through AT-SPI, to a browser tab over a DevTools port the user opened (COMPUTER_USE_LINUX_DEVTOOLS), or to a terminal's program through tmux; when no route serves the target (the reason says which setting or desktop would open one), the first such call in a server session sends nothing and returns a notice (background.retry_to_continue=true); repeating it, and every later such call, goes through normal focused input and reports background.used=false. The result's background field names the route used. Into a named element the text goes in at its caret (or end) and must read back; a password field is filled unverified. X11 xdotool can silently substitute symbols under non-US or changing XKB layouts; inspect the text before pressing Enter or submitting it. The wtype backend rejects NUL and text over 131071 UTF-8 bytes before focus or indicators. On Hyprland, confirmed password fields are rejected, and ambiguous fields and terminals use private stdin for at most 100 Unicode characters per call. Pass screenshot_after (true, \"screen\", or \"window\") or include_tree=true to return post-action observation in the same result.",
     "inputSchema": {
+      "$defs": {
+        "KeyboardDelivery": {
+          "description": "How type_text and press_key deliver input.",
+          "oneOf": [
+            {
+              "const": "focus",
+              "description": "Focus the target window, then type into it.",
+              "type": "string"
+            },
+            {
+              "const": "background",
+              "description": "Leave the user's keyboard focus alone and deliver through a route the\ncall names.",
+              "type": "string"
+            }
+          ]
+        },
+        "NodeDetail": {
+          "description": "How much of each node a result carries.",
+          "oneOf": [
+            {
+              "const": "minimal",
+              "description": "index, role, name, text that differs from the name, a value, and only\nthe states that tell nodes apart (focused, checked, expanded, ...).\nThe smallest encoding; element_index actions work on it unchanged.",
+              "type": "string"
+            },
+            {
+              "const": "compact",
+              "description": "Empty and default fields left out; actions by name.",
+              "type": "string"
+            },
+            {
+              "const": "full",
+              "description": "Every field, with action descriptions and keybindings.",
+              "type": "string"
+            }
+          ]
+        },
+        "ScreenshotOutputFormat": {
+          "enum": [
+            "png",
+            "jpeg"
+          ],
+          "type": "string"
+        }
+      },
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "properties": {
         "app_id": {
           "default": null,
+          "description": "Application id, ignoring ASCII case: the full desktop id, or its last\ndot-separated segment outside a terminal match. A segment that matches several apps is\nrejected.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "browser_tab": {
+          "default": null,
+          "description": "Background delivery to a browser tab over DevTools: a target id, or a\ncase-insensitive substring of one page's URL or title. Needs\nCOMPUTER_USE_LINUX_DEVTOOLS (the loopback port of a browser the user\nstarted with --remote-debugging-port, or its DevToolsActivePort\nfile). Input goes to the tab's focused element.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "delivery": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/KeyboardDelivery"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "\"focus\" focuses the target window and types into it. \"background\"\nleaves the user's keyboard focus where it is and delivers through the\nroute the call names: an element (element_index, element_identifier\nor role/name/states), a browser_tab, or a terminal (tty, terminal_pid,\nterminal_command, terminal_cwd, or a terminal window) whose program\nruns in tmux. When no route serves the target, the first such call in\na server session sends nothing and returns a notice; repeated, and\nfor every later such call, the input goes through normal focused\ninput (an element gets keyboard focus first, a browser_tab targets\nthe one window whose title contains it). A wrong or ambiguous target is still an\nerror. Default: \"background\" when an element or browser_tab is named,\nelse \"focus\"."
+        },
+        "element_identifier": {
+          "default": null,
+          "description": "A node's object_ref from get_app_state or get_tree_page, for\nbackground delivery to that element. Wins over element_index and the\nselectors.",
           "type": [
             "string",
             "null"
@@ -1445,7 +3206,57 @@ export const GENERATED_MCP_TOOLS =
         },
         "element_index": {
           "default": null,
-          "description": "Element id `[n]` to focus before typing.\nElement id `[n]` from any earlier result.",
+          "description": "Background delivery to an element: its element_index from the latest\nget_app_state or include_tree snapshot. type_text inserts at its caret\n(or end) through AT-SPI EditableText and reads it back; press_key runs\nthe AT-SPI action the key means (Enter or space on a button or menu\nitem, space on a check box, radio button or toggle, Enter on a link\nor on a single-line field with an activate action).",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "format": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ScreenshotOutputFormat"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Post-action screenshot image format (default png). Use jpeg with quality to trade exact pixels for smaller payloads."
+        },
+        "include_tree": {
+          "description": "Include a fresh compacted AT-SPI accessibility tree snapshot after the action (default false). Also refreshes cached element_index values.\nIt reads at most 1000 nodes and depth 32; when accessibility_tree_truncated\nis true, call get_app_state with a higher max_nodes.",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "max_bytes": {
+          "description": "Maximum returned post-action screenshot image bytes before base64 (default 2 MiB, hard-capped).",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "max_height": {
+          "description": "Maximum returned post-action screenshot height in pixels (default 1920, hard-capped).",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "max_tree_bytes": {
+          "description": "Most bytes of include_tree nodes to return inline. 0 returns none: the\nwhole tree is still cached, so get_tree_page searches it and\nelement_index actions work on it. The action's own result is unchanged.",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "max_width": {
+          "description": "Maximum returned post-action screenshot width in pixels (default 1920, hard-capped).",
           "minimum": 0,
           "type": [
             "integer",
@@ -1454,23 +3265,30 @@ export const GENERATED_MCP_TOOLS =
         },
         "name": {
           "default": null,
-          "description": "Name substring of the element to focus before typing.",
+          "description": "Background delivery to the element whose accessible name contains\nthis, ignoring case.",
           "type": [
             "string",
             "null"
           ]
         },
-        "observe": {
-          "default": null,
-          "description": "false skips the report of what changed (default true).",
-          "type": [
-            "boolean",
-            "null"
-          ]
+        "paste_fallback": {
+          "default": false,
+          "description": "On GNOME Wayland, use portal clipboard paste when verified AT-SPI\ncannot insert the text. The previous clipboard is restored afterwards.",
+          "type": "boolean"
         },
         "pid": {
           "default": null,
+          "description": "Process id. It must match exactly one window.",
           "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "quality": {
+          "description": "JPEG quality from 1 to 95 (default 80) for post-action screenshots. Ignored for png.",
+          "maximum": 95,
+          "minimum": 1,
           "type": [
             "integer",
             "null"
@@ -1478,14 +3296,64 @@ export const GENERATED_MCP_TOOLS =
         },
         "role": {
           "default": null,
-          "description": "Role substring of the element to focus before typing.",
+          "description": "Background delivery to the element whose AT-SPI role contains this,\nignoring case (with name and states, it must match one element).",
           "type": [
             "string",
             "null"
           ]
         },
+        "scale": {
+          "description": "Additional downscale factor from 0.0 to 1.0, applied before max dimensions.",
+          "format": "float",
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "screenshot_after": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "enum": [
+                "window",
+                "screen"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "After the action, `true` or `\"screen\"` captures the desktop, `\"window\"` the\ntarget or focused window, and `false` disables capture.\nThe niri window fallback shows a desktop notification and replaces the\nclipboard. We restore it only if it still holds the captured PNG."
+        },
+        "screenshot_file_path": {
+          "description": "Save the post-action screenshot to this absolute path instead of\nreturning it as image content; needs screenshot_after. The parent\ndirectory must exist, and the extension must match format (.png, or\n.jpg/.jpeg for jpeg). The file must not exist: file output creates a\nnew file and never replaces one. Refused over HTTP (mcp --listen). A\nfailed write is reported in screenshot_error, and the action's ok stays\ntrue.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "snapshot_id": {
+          "default": null,
+          "description": "snapshot_id of the result element_index or the selector comes from.\nIf a later snapshot replaced it, the call is refused before input.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "states": {
+          "default": [],
+          "description": "AT-SPI states the background target element must all have.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
         "terminal_command": {
           "default": null,
+          "description": "Substring of the command name or command line of a terminal's shell\nor foreground process, ignoring ASCII case.",
           "type": [
             "string",
             "null"
@@ -1493,6 +3361,7 @@ export const GENERATED_MCP_TOOLS =
         },
         "terminal_cwd": {
           "default": null,
+          "description": "Working directory of a terminal's shell or foreground process: an\nabsolute path, or a trailing path such as project/src.",
           "type": [
             "string",
             "null"
@@ -1500,6 +3369,7 @@ export const GENERATED_MCP_TOOLS =
         },
         "terminal_pid": {
           "default": null,
+          "description": "Pid of the shell or foreground process on a terminal's tty, not the\nterminal emulator (use pid for that).",
           "minimum": 0,
           "type": [
             "integer",
@@ -1507,17 +3377,31 @@ export const GENERATED_MCP_TOOLS =
           ]
         },
         "text": {
+          "description": "Literal text to type, sent as characters, not as key names.",
           "type": "string"
         },
         "title": {
           "default": null,
+          "description": "Window title substring, ignoring ASCII case. When several windows\nmatch outside a terminal match, the first wins.",
           "type": [
             "string",
             "null"
           ]
         },
+        "tree_detail": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/NodeDetail"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Node encoding of the include_tree tree: \"minimal\", \"compact\" (the\ndefault) or \"full\". get_tree_page pages it in the same encoding."
+        },
         "tty": {
           "default": null,
+          "description": "Terminal tty: /dev/pts/N, pts/N or N.",
           "type": [
             "string",
             "null"
@@ -1525,6 +3409,8 @@ export const GENERATED_MCP_TOOLS =
         },
         "window_id": {
           "default": null,
+          "description": "Window id from a recent list_windows. The first target field set\ndecides, in this order: window_id, terminal fields, pid, app_id,\nwm_class, title. With a terminal field, pid, app_id, wm_class and title\nonly narrow the terminal match, which must name one window.",
+          "maximum": 9007199254740991,
           "minimum": 0,
           "type": [
             "integer",
@@ -1533,6 +3419,7 @@ export const GENERATED_MCP_TOOLS =
         },
         "wm_class": {
           "default": null,
+          "description": "Window manager class, an exact match ignoring ASCII case. When several\nwindows match outside a terminal match, the first wins.",
           "type": [
             "string",
             "null"
@@ -1545,155 +3432,6 @@ export const GENERATED_MCP_TOOLS =
       "type": "object"
     },
     "name": "type_text"
-  },
-  {
-    "annotations": {
-      "destructiveHint": false,
-      "idempotentHint": true,
-      "openWorldHint": false,
-      "readOnlyHint": true
-    },
-    "description": "Wait a number of seconds (0.1 to 60), e.g. for a page or app to finish loading. To wait for something specific, use wait_for.",
-    "inputSchema": {
-      "$schema": "https://json-schema.org/draft/2020-12/schema",
-      "properties": {
-        "seconds": {
-          "description": "Seconds to wait, 0.1 to 60.",
-          "format": "double",
-          "type": "number"
-        }
-      },
-      "required": [
-        "seconds"
-      ],
-      "type": "object"
-    },
-    "name": "wait"
-  },
-  {
-    "annotations": {
-      "destructiveHint": false,
-      "idempotentHint": true,
-      "openWorldHint": true,
-      "readOnlyHint": true
-    },
-    "description": "Wait for a slow page (a spinner, \"Carregando…\") to update. Actions already wait for the page to settle and report what changed, so call this only after one whose result is still pending. When you do not know what will appear, call it with no query (condition=changed): it returns the changed lines. With role/name/text/states it waits until a match appears (or disappears with condition=disappears).",
-    "inputSchema": {
-      "$defs": {
-        "WaitCondition": {
-          "oneOf": [
-            {
-              "const": "appears",
-              "description": "An element matching the query exists.",
-              "type": "string"
-            },
-            {
-              "const": "disappears",
-              "description": "No element matches the query.",
-              "type": "string"
-            },
-            {
-              "const": "changed",
-              "description": "The scoped tree differs from the first poll.",
-              "type": "string"
-            }
-          ]
-        }
-      },
-      "$schema": "https://json-schema.org/draft/2020-12/schema",
-      "properties": {
-        "app_name_or_bundle_identifier": {
-          "default": null,
-          "description": "App name, e.g. chrome.",
-          "type": [
-            "string",
-            "null"
-          ]
-        },
-        "condition": {
-          "anyOf": [
-            {
-              "$ref": "#/$defs/WaitCondition"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "default": null,
-          "description": "appears (default with a query), disappears, or changed (default\nwithout one: wait for any change when you do not know what comes)."
-        },
-        "name": {
-          "default": null,
-          "description": "Name substring.",
-          "type": [
-            "string",
-            "null"
-          ]
-        },
-        "pid": {
-          "default": null,
-          "minimum": 0,
-          "type": [
-            "integer",
-            "null"
-          ]
-        },
-        "role": {
-          "default": null,
-          "description": "Role substring, e.g. button, entry, link, check box.",
-          "type": [
-            "string",
-            "null"
-          ]
-        },
-        "states": {
-          "default": null,
-          "description": "Required states, e.g. [\"checked\"].",
-          "items": {
-            "type": "string"
-          },
-          "type": [
-            "array",
-            "null"
-          ]
-        },
-        "text": {
-          "default": null,
-          "description": "Substring of the name, description, text or value.",
-          "type": [
-            "string",
-            "null"
-          ]
-        },
-        "timeout_ms": {
-          "default": null,
-          "description": "Give up after this many milliseconds (default 5000, max 60000).",
-          "minimum": 0,
-          "type": [
-            "integer",
-            "null"
-          ]
-        },
-        "title": {
-          "default": null,
-          "description": "Window title substring.",
-          "type": [
-            "string",
-            "null"
-          ]
-        },
-        "window_id": {
-          "default": null,
-          "minimum": 0,
-          "type": [
-            "integer",
-            "null"
-          ]
-        }
-      },
-      "type": "object"
-    },
-    "name": "wait_for"
   }
 ] as const satisfies readonly GeneratedMcpToolDefinition[];
 export const GENERATED_OPTIONAL_MCP_TOOLS =

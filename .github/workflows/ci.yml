@@ -63,7 +63,7 @@ jobs:
         with:
           targets: ${{ matrix.target }}
       - uses: Swatinem/rust-cache@42dc69e1aa15d09112580998cf2ef0119e2e91ae # v2
-      - run: sudo apt-get update && sudo apt-get install -y libdbus-1-dev pkg-config
+      - run: sudo apt-get update && sudo apt-get install -y libdbus-1-dev pkg-config python3-gi dbus-daemon gir1.2-gtk-3.0 at-spi2-core xvfb tmux screen openbox xterm xinput x11-utils wmctrl xdotool gjs libglib2.0-bin
       - run: XDG_CACHE_HOME="$RUNNER_TEMP/cul-test-cache" cargo test --locked --target ${{ matrix.target }} --no-fail-fast
 
   installer-shell:
@@ -94,6 +94,9 @@ jobs:
       - uses: Swatinem/rust-cache@42dc69e1aa15d09112580998cf2ef0119e2e91ae # v2
       - run: cargo install cargo-audit --locked
       - run: cargo audit --deny warnings
+      - run: cargo install cargo-deny --locked
+      # deny.toml allows only licenses an MIT binary can ship; GPL is refused.
+      - run: cargo deny check licenses
 
   mcp-safety:
     name: MCP safety contract
@@ -104,10 +107,24 @@ jobs:
       - uses: Swatinem/rust-cache@42dc69e1aa15d09112580998cf2ef0119e2e91ae # v2
         with:
           shared-key: host-dev
-      - run: sudo apt-get update && sudo apt-get install -y libdbus-1-dev pkg-config
+      - name: Install MCP fixture dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            libdbus-1-dev pkg-config dbus-daemon python3-gi gir1.2-gtk-3.0 \
+            xvfb xdotool bubblewrap strace
       - run: cargo build --locked
       - run: scripts/mcp_safety_check.py --binary target/debug/computer-use-linux
       - run: scripts/check_plugins.sh --binary target/debug/computer-use-linux
+      - name: Allow private test namespaces on the hosted runner
+        run: |
+          # Ubuntu's AppArmor policy can deny unprivileged Bubblewrap namespaces.
+          if [ -e /proc/sys/kernel/apparmor_restrict_unprivileged_userns ]; then
+            sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+          fi
+      - name: Test native X11 pointer input on private displays
+        timeout-minutes: 2
+        run: /usr/bin/python3 scripts/x11_pointer_test.py target/debug/computer-use-linux
 
   agent-config:
     name: agnix
@@ -119,6 +136,16 @@ jobs:
           node-version: 24
       - run: npm install -g agnix
       - run: agnix .
+
+  # The marketplace serves main, and every plugin start downloads the release
+  # its launcher pins, so main must not name a version that is not published.
+  pinned-release:
+    name: pinned release published
+    if: ${{ !startsWith(github.ref, 'refs/tags/v') }}
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: scripts/check_release_published.sh
 
   npm-wrapper:
     name: npm wrapper
@@ -140,13 +167,17 @@ jobs:
           test "$cargo_version" = "$npm_version"
       - run: node --check npm/install.js
       - run: node --check npm/bin/computer-use-linux.js
+      - run: python3 scripts/indicator_packaging_test.py
       - run: cargo build --locked
       - name: Test npm wrapper against local binary
         run: |
           prefix="$RUNNER_TEMP/npm-prefix"
           COMPUTER_USE_LINUX_LOCAL_BINARY="$PWD/target/debug/computer-use-linux" \
+          COMPUTER_USE_LINUX_LOCAL_COSMIC_HELPER="$PWD/target/debug/computer-use-linux-cosmic" \
+          COMPUTER_USE_LINUX_LOCAL_INDICATOR="$PWD/target/debug/computer-use-linux-indicator" \
             npm install --prefix "$prefix" -g .
           "$prefix/bin/computer-use-linux" --help
+      - run: npm run test:wrapper
       - run: npm run pack:check
 
   zod-schema:
@@ -192,11 +223,48 @@ jobs:
           prefix="$RUNNER_TEMP/pi-package"
           package="$(npm pack --pack-destination "$RUNNER_TEMP" --silent)"
           COMPUTER_USE_LINUX_LOCAL_BINARY="$PWD/target/debug/computer-use-linux" \
+          COMPUTER_USE_LINUX_LOCAL_COSMIC_HELPER="$PWD/target/debug/computer-use-linux-cosmic" \
+          COMPUTER_USE_LINUX_LOCAL_INDICATOR="$PWD/target/debug/computer-use-linux-indicator" \
             npm install --prefix "$prefix" "$RUNNER_TEMP/$package" --no-audit --no-fund
-          test -x "$prefix/node_modules/@agent-sh/computer-use-linux/npm/bin/computer-use-linux-linux-x64"
-          COMPUTER_USE_LINUX_EXTENSION_PATH="$prefix/node_modules/@agent-sh/computer-use-linux/pi/extension/index.ts" \
+          test -x "$prefix/node_modules/@avifen/computer-use-linux/npm/bin/computer-use-linux-linux-x64"
+          COMPUTER_USE_LINUX_EXTENSION_PATH="$prefix/node_modules/@avifen/computer-use-linux/pi/extension/index.ts" \
           COMPUTER_USE_LINUX_USE_PACKAGED_BINARY=1 \
             npm test --prefix pi -- pi-integration.test.ts
+      - name: Smoke the Pi package installed without its install script
+        run: |
+          # npm 12 skips install scripts it was not told to allow. The
+          # extension must fetch the binary on first use.
+          prefix="$RUNNER_TEMP/pi-package-no-scripts"
+          package="$(npm pack --pack-destination "$RUNNER_TEMP" --silent)"
+          npm install --prefix "$prefix" "$RUNNER_TEMP/$package" --ignore-scripts --no-audit --no-fund
+          installed="$prefix/node_modules/@avifen/computer-use-linux"
+          test ! -e "$installed/npm/bin/computer-use-linux-linux-x64"
+          COMPUTER_USE_LINUX_LOCAL_BINARY="$PWD/target/debug/computer-use-linux" \
+          COMPUTER_USE_LINUX_LOCAL_COSMIC_HELPER="$PWD/target/debug/computer-use-linux-cosmic" \
+          COMPUTER_USE_LINUX_LOCAL_INDICATOR="$PWD/target/debug/computer-use-linux-indicator" \
+          COMPUTER_USE_LINUX_EXTENSION_PATH="$installed/pi/extension/index.ts" \
+          COMPUTER_USE_LINUX_USE_PACKAGED_BINARY=1 \
+            npm test --prefix pi -- pi-integration.test.ts
+          test -x "$installed/npm/bin/computer-use-linux-linux-x64"
+
+  # The release job builds musl only on tags; build it on every change too,
+  # so a musl-only compile, link or static-link break shows up before tagging.
+  musl-build:
+    name: musl build (x86_64)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@29eef336d9b2848a0b548edc03f92a220660cdb8 # stable
+        with:
+          targets: x86_64-unknown-linux-musl
+      - uses: Swatinem/rust-cache@42dc69e1aa15d09112580998cf2ef0119e2e91ae # v2
+      - name: Install zig and cargo-zigbuild
+        run: |
+          python3 -m venv "$RUNNER_TEMP/zig"
+          "$RUNNER_TEMP/zig/bin/pip" install ziglang==0.17.0 cargo-zigbuild==0.24.0
+          echo "$RUNNER_TEMP/zig/bin" >> "$GITHUB_PATH"
+      - run: cargo zigbuild --locked --target x86_64-unknown-linux-musl
+      - run: scripts/check_static_binaries.sh target/x86_64-unknown-linux-musl/debug
 
   release-binary:
     name: release artifact (${{ matrix.target }})
@@ -213,8 +281,12 @@ jobs:
       - npm-wrapper
       - pi-extension
       - zod-schema
+      - musl-build
     if: startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
+    # The publish jobs need this whole matrix; a musl failure must not hold
+    # back crates.io, npm or the gnu assets.
+    continue-on-error: ${{ endsWith(matrix.target, '-musl') }}
     permissions:
       contents: write
     strategy:
@@ -225,7 +297,17 @@ jobs:
             asset: computer-use-linux-x86_64-unknown-linux-gnu
           - target: aarch64-unknown-linux-gnu
             asset: computer-use-linux-aarch64-unknown-linux-gnu
-            cross: true
+          # Static builds for musl distributions such as Alpine, which cannot
+          # load the glibc builds.
+          - target: x86_64-unknown-linux-musl
+            asset: computer-use-linux-x86_64-unknown-linux-musl
+          - target: aarch64-unknown-linux-musl
+            asset: computer-use-linux-aarch64-unknown-linux-musl
+    env:
+      # glibc of RHEL 8 and its rebuilds, the oldest common distribution
+      # still supported. Linking against the runner's glibc would raise the
+      # floor to whatever ubuntu-latest ships.
+      GLIBC_FLOOR: "2.28"
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@29eef336d9b2848a0b548edc03f92a220660cdb8 # stable
@@ -234,33 +316,110 @@ jobs:
       - uses: Swatinem/rust-cache@42dc69e1aa15d09112580998cf2ef0119e2e91ae # v2
       - name: Install host deps
         run: sudo apt-get update && sudo apt-get install -y libdbus-1-dev pkg-config
-      - name: Install cross-compile deps
-        if: matrix.cross
-        run: sudo apt-get install -y gcc-aarch64-linux-gnu
-      - name: Configure cross linker
-        if: matrix.cross
+      - name: Install zig and cargo-zigbuild
         run: |
-          mkdir -p .cargo
-          cat >> .cargo/config.toml <<'EOF'
-          [target.aarch64-unknown-linux-gnu]
-          linker = "aarch64-linux-gnu-gcc"
-          EOF
+          python3 -m venv "$RUNNER_TEMP/zig"
+          "$RUNNER_TEMP/zig/bin/pip" install ziglang==0.17.0 cargo-zigbuild==0.24.0
+          echo "$RUNNER_TEMP/zig/bin" >> "$GITHUB_PATH"
       - name: Build release binary
-        run: cargo build --locked --release --target ${{ matrix.target }}
+        run: |
+          target="${{ matrix.target }}"
+          # zigbuild pins the glibc version through a target suffix; musl has none.
+          case "$target" in *-gnu) target="$target.$GLIBC_FLOOR" ;; esac
+          cargo zigbuild --locked --release --target "$target"
+      - name: Check glibc floor
+        if: endsWith(matrix.target, '-gnu')
+        run: |
+          for bin in computer-use-linux computer-use-linux-cosmic computer-use-linux-indicator; do
+            path="target/${{ matrix.target }}/release/$bin"
+            max="$(objdump -T "$path" | grep -o 'GLIBC_[0-9.]*' | sed 's/GLIBC_//' | sort -uV | tail -n 1)"
+            echo "$bin needs glibc $max"
+            if [ -z "$max" ] || [ "$(printf '%s\n%s\n' "$max" "$GLIBC_FLOOR" | sort -V | tail -n 1)" != "$GLIBC_FLOOR" ]; then
+              echo "::error::$bin needs glibc $max, above the $GLIBC_FLOOR floor"
+              exit 1
+            fi
+          done
+      - name: Check static linking
+        if: endsWith(matrix.target, '-musl')
+        run: scripts/check_static_binaries.sh target/${{ matrix.target }}/release
       - name: Stage artifact
         run: |
           mkdir -p dist
           cp target/${{ matrix.target }}/release/computer-use-linux dist/${{ matrix.asset }}
+          cp target/${{ matrix.target }}/release/computer-use-linux-cosmic dist/computer-use-linux-cosmic-${{ matrix.target }}
+          cp target/${{ matrix.target }}/release/computer-use-linux-indicator dist/computer-use-linux-indicator-${{ matrix.target }}
           (
             cd dist
             sha256sum ${{ matrix.asset }} > ${{ matrix.asset }}.sha256
+            sha256sum computer-use-linux-cosmic-${{ matrix.target }} > computer-use-linux-cosmic-${{ matrix.target }}.sha256
+            sha256sum computer-use-linux-indicator-${{ matrix.target }} > computer-use-linux-indicator-${{ matrix.target }}.sha256
           )
       - uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65 # v2
         with:
           files: |
             dist/${{ matrix.asset }}
             dist/${{ matrix.asset }}.sha256
-          generate_release_notes: true
+            dist/computer-use-linux-cosmic-${{ matrix.target }}
+            dist/computer-use-linux-cosmic-${{ matrix.target }}.sha256
+            dist/computer-use-linux-indicator-${{ matrix.target }}
+            dist/computer-use-linux-indicator-${{ matrix.target }}.sha256
+
+  # Both upload jobs above write to one release, so neither generates notes:
+  # each would append its own copy. This job sets them once, after both.
+  release-notes:
+    name: release notes
+    needs: [release-binary]
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Write generated release notes
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          notes="$(gh api "repos/${GITHUB_REPOSITORY}/releases/generate-notes" -f tag_name="${GITHUB_REF_NAME}" --jq .body)"
+          gh release edit "${GITHUB_REF_NAME}" -R "${GITHUB_REPOSITORY}" --notes "${notes}"
+
+  # The marketplace serves main, so the plugin may point at a version only once
+  # its assets are published. This job moves it there right after the upload,
+  # so a tag push is the whole release.
+  plugin-pin:
+    name: point the plugin at the release
+    needs: [release-binary]
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      # The workflow token pushes; a push with it starts no workflow, so the
+      # bump script's own published-release check is the gate here.
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+          fetch-depth: 0
+      - name: Bump the plugin version on main
+        run: |
+          version="${GITHUB_REF_NAME#v}"
+          git config user.name "Avi Fenesh"
+          git config user.email "aviarchi1994@gmail.com"
+          for attempt in 1 2 3; do
+            git fetch -q origin main
+            git reset -q --hard origin/main
+            git merge-base --is-ancestor "$GITHUB_SHA" HEAD || { echo "::error::${GITHUB_REF_NAME} is not on main"; exit 1; }
+            current="$(sed -n 's/^version=//p' plugins/computer-use-linux/bin/computer-use-linux)"
+            if [ "$(printf '%s\n%s\n' "$current" "$version" | sort -V | tail -n 1)" = "$current" ]; then
+              echo "plugin already points at v$current; nothing to do"
+              exit 0
+            fi
+            scripts/bump_plugin_version.sh "$version"
+            git commit -q -am "plugin: point at v$version"
+            if git push origin HEAD:main; then
+              exit 0
+            fi
+            echo "main moved; retrying ($attempt/3)"
+          done
+          exit 1
 
   publish-crate:
     name: publish crate
@@ -290,6 +449,13 @@ jobs:
     needs: [release-binary]
     if: startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
+    # NPM_TOKEN publishes the package. npm sets a trusted publisher only on
+    # a package that exists, so the first release of a new name needs the
+    # token. Once the package trusts this workflow, npm uses the workflow's
+    # OIDC identity ahead of the token and adds provenance.
+    permissions:
+      contents: read
+      id-token: write
     env:
       NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
     steps:
@@ -300,14 +466,19 @@ jobs:
           registry-url: https://registry.npmjs.org
       - name: Publish to npm
         run: |
-          test -n "$NODE_AUTH_TOKEN"
+          # OIDC publishing needs npm 11.5.1 or newer.
+          npm install -g npm@^11.5.1
           name="$(node -p "require('./package.json').name")"
           version="$(node -p "require('./package.json').version")"
           test "v$version" = "$GITHUB_REF_NAME"
           base="https://github.com/agent-sh/computer-use-linux/releases/download/v${version}"
           for asset in \
             computer-use-linux-x86_64-unknown-linux-gnu \
-            computer-use-linux-aarch64-unknown-linux-gnu
+            computer-use-linux-aarch64-unknown-linux-gnu \
+            computer-use-linux-cosmic-x86_64-unknown-linux-gnu \
+            computer-use-linux-cosmic-aarch64-unknown-linux-gnu \
+            computer-use-linux-indicator-x86_64-unknown-linux-gnu \
+            computer-use-linux-indicator-aarch64-unknown-linux-gnu
           do
             for suffix in "" ".sha256"; do
               for attempt in {1..30}; do
@@ -345,16 +516,17 @@ jobs:
           version="$(node -p "require('./package.json').version")"
           test "v$version" = "$GITHUB_REF_NAME"
           # The registry can lag the publish job. Wait for the version to be
-          # visible, at most 10 tries 15s apart, then install once.
-          for attempt in 1 2 3 4 5 6 7 8 9 10; do
+          # visible, at most 40 tries 15s apart (npm says processing "may take a
+          # few minutes"; v0.7.34 took more than 2.5), then install once.
+          for attempt in $(seq 1 40); do
             if npm view "${name}@${version}" version >/dev/null 2>&1; then
               break
             fi
-            if [ "$attempt" = 10 ]; then
-              echo "${name}@${version} is not visible on npm after 10 tries" >&2
+            if [ "$attempt" = 40 ]; then
+              echo "${name}@${version} is not visible on npm after 40 tries" >&2
               exit 1
             fi
-            echo "waiting for ${name}@${version} on npm (try ${attempt}/10)"
+            echo "waiting for ${name}@${version} on npm (try ${attempt}/40)"
             sleep 15
           done
           npm install --prefix "$RUNNER_TEMP/published" -g "${name}@${version}"

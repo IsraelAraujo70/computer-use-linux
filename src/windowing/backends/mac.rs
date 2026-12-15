@@ -3,7 +3,7 @@
 //! activation plus `AXRaise` on the matching AX window.
 
 use crate::windowing::registry::BackendProbe;
-use crate::windowing::types::{WindowBounds, WindowGeometry, WindowInfo};
+use crate::windowing::types::{WindowBounds, WindowInfo};
 use anyhow::{bail, Result};
 use objc2_core_foundation::{
     CFArray, CFDictionary, CFNumber, CFRetained, CFString, CFType, CGRect,
@@ -142,6 +142,7 @@ pub fn probe() -> BackendProbe {
         id: MAC_BACKEND,
         ok,
         can_list_windows: ok,
+        can_focus_apps: ok,
         can_focus_windows: ok,
         detail: if ok {
             format!("{} on-screen windows from the window server", windows.len())
@@ -199,8 +200,29 @@ pub async fn list_windows() -> Result<Vec<WindowInfo>> {
     .map_err(Into::into)
 }
 
-/// Moves and/or resizes the window through AX, in the background.
-pub async fn resize_window(window: &WindowInfo, geometry: WindowGeometry) -> Result<()> {
+/// Moves the window through AX, in the background.
+pub async fn move_window(window: &WindowInfo, x: i32, y: i32) -> Result<String> {
+    set_frame(window, Some((x, y)), None).await?;
+    Ok(format!(
+        "Moved window {} to {x},{y} through AX.",
+        window.window_id
+    ))
+}
+
+/// Resizes the window through AX, in the background.
+pub async fn resize_window(window: &WindowInfo, width: i32, height: i32) -> Result<String> {
+    set_frame(window, None, Some((width, height))).await?;
+    Ok(format!(
+        "Resized window {} to {width}x{height} through AX.",
+        window.window_id
+    ))
+}
+
+async fn set_frame(
+    window: &WindowInfo,
+    position: Option<(i32, i32)>,
+    size: Option<(i32, i32)>,
+) -> Result<()> {
     let Some(pid) = window.pid else {
         bail!("window {} names no process", window.window_id);
     };
@@ -210,7 +232,7 @@ pub async fn resize_window(window: &WindowInfo, geometry: WindowGeometry) -> Res
         .as_ref()
         .and_then(|b| Some((b.x?, b.y?, b.width, b.height)));
     tokio::task::spawn_blocking(move || {
-        crate::macos::ax_tree::set_window_frame(pid, title.as_deref(), frame, geometry)
+        crate::macos::ax_tree::set_window_frame(pid, title.as_deref(), frame, position, size)
     })
     .await?
 }

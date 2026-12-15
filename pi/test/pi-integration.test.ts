@@ -57,7 +57,7 @@ describe("Pi native integration", () => {
 		const { session } = await createAgentSession({
 			cwd: tempDir,
 			agentDir,
-			model: getModel("anthropic", "claude-sonnet-4-5")!,
+			model: getModel("anthropic", "claude-sonnet-5-5")!,
 			settingsManager,
 			sessionManager: SessionManager.inMemory(),
 			resourceLoader,
@@ -133,9 +133,10 @@ describe("Pi native integration", () => {
 				const report = JSON.parse(
 					first?.type === "text" ? first.text : "{}",
 				);
-				// doctor's readiness contract: `ready` and its `blockers`.
-				expect(typeof report.readiness?.ready).toBe("boolean");
-				expect(Array.isArray(report.readiness?.blockers)).toBe(true);
+				expect(report).toHaveProperty(
+					"readiness.can_register_mcp_tools",
+					true,
+				);
 			}
 		} finally {
 			session.dispose();

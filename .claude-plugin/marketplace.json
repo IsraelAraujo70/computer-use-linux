@@ -5,14 +5,14 @@
     "url": "https://github.com/agent-sh"
   },
   "metadata": {
-    "description": "Linux desktop control for Claude Code and Codex."
+    "description": "Native Linux desktop control for Claude Code and Codex."
   },
   "plugins": [
     {
       "name": "computer-use-linux",
       "source": "./plugins/computer-use-linux",
-      "description": "Desktop control on a virtual X11 display (Xvfb + i3): AT-SPI accessibility trees, X11 screenshots, i3 window targeting, and xdotool input.",
-      "version": "0.7.17",
+      "description": "Native Linux desktop control: semantic AT-SPI accessibility trees, screenshots, compositor window targeting (GNOME, KDE, Hyprland, niri, COSMIC, i3, Sway, labwc and other wlroots compositors, X11), Wayland/X11 input, and an on-screen activity indicator.",
+      "version": "0.7.72",
       "category": "productivity"
     }
   ]

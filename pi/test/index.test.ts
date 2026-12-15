@@ -6,6 +6,7 @@ import type {
 import { createCodemodeExtension } from "@earendil-works/pi-coding-agent";
 import {
 	chmodSync,
+	copyFileSync,
 	existsSync,
 	mkdirSync,
 	mkdtempSync,
@@ -13,7 +14,8 @@ import {
 	writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { delimiter, join, relative } from "node:path";
+import { delimiter, dirname, join, relative } from "node:path";
+import { fileURLToPath } from "node:url";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
 	createComputerUseLinuxExtension,
@@ -24,8 +26,14 @@ import { GENERATED_MCP_TOOLS } from "../extension/generated-tools.ts";
 
 type Handler = (event: any, ctx: any) => unknown;
 
+const REPO_ROOT = join(dirname(fileURLToPath(import.meta.url)), "..", "..");
+
 class FakeMcpClient {
 	static instances: FakeMcpClient[] = [];
+	/** A binary path whose calls fail, as a mismatched server would. */
+	static failingBinary: string | undefined;
+	/** Aborted from inside the next call, as a user cancelling mid-call. */
+	static abortDuringCall: AbortController | undefined;
 	static result: {
 		content?: unknown[];
 		isError?: boolean;
@@ -49,6 +57,15 @@ class FakeMcpClient {
 		signal?: AbortSignal,
 	) {
 		this.calls.push({ name, args, signal });
+		const cancel = FakeMcpClient.abortDuringCall;
+		if (cancel) {
+			FakeMcpClient.abortDuringCall = undefined;
+			cancel.abort(new Error("cancelled by the user"));
+			throw cancel.signal.reason;
+		}
+		if (this.options.binaryPath === FakeMcpClient.failingBinary) {
+			throw new Error("computer-use-linux version 0.0.1 does not match");
+		}
 		return FakeMcpClient.result;
 	}
 
@@ -66,6 +83,7 @@ function createPi() {
 		data: unknown;
 	}> = [];
 	let activeTools = ["read", "bash"];
+	const settings: { codemode?: { mode: "on" | "only" } } = {};
 	const notify = vi.fn();
 	const pi = {
 		registerTool(tool: ToolDefinition) {
@@ -79,6 +97,12 @@ function createPi() {
 		},
 		getActiveTools() {
 			return [...activeTools];
+		},
+		getPendingNamespaces() {
+			return [];
+		},
+		getSettings() {
+			return settings;
 		},
 		setActiveTools(names: string[]) {
 			activeTools = [...names];
@@ -114,6 +138,7 @@ function createPi() {
 
 	return {
 		activeTools: () => [...activeTools],
+		settings,
 		emit,
 		handlers,
 		notify,
@@ -129,6 +154,8 @@ describe("native Pi extension", () => {
 		agentDir = mkdtempSync(join(tmpdir(), "computer-use-linux-pi-test-"));
 		vi.stubEnv("PI_CODING_AGENT_DIR", agentDir);
 		FakeMcpClient.instances = [];
+		FakeMcpClient.failingBinary = undefined;
+		FakeMcpClient.abortDuringCall = undefined;
 		FakeMcpClient.result = { content: [{ type: "text", text: "ok" }] };
 	});
 
@@ -204,6 +231,49 @@ describe("native Pi extension", () => {
 			matches: ["doctor", "get_app_state"],
 		});
 		expect(FakeMcpClient.instances).toHaveLength(0);
+	});
+
+	it("hides enabled tools from requests when codemode lists them instead", async () => {
+		const harness = load();
+		await harness.emit("session_start");
+		const loader = harness.tools.get("computer_use_linux_tools")!;
+		const declared = (names: string[]) => ({
+			declared: names.map((name) => ({ name })),
+		});
+		const loadout = declared([
+			"read",
+			"codemode",
+			"computer_use_linux_tools",
+			"computer_use_linux_screenshot",
+		]);
+
+		// Codemode is off or declares the tools: nothing is hidden.
+		harness.settings.codemode = { mode: "only" };
+		expect(
+			loader.prepareLoadout?.(
+				declared(["read", "computer_use_linux_tools", "computer_use_linux_screenshot"]) as never,
+			),
+		).toBeUndefined();
+		harness.settings.codemode = { mode: "on" };
+		expect(loader.prepareLoadout?.(loadout as never)).toBeUndefined();
+
+		harness.settings.codemode = { mode: "only" };
+		expect(loader.prepareLoadout?.(loadout as never)).toEqual({
+			hiddenDeclarations: ["computer_use_linux_screenshot"],
+		});
+
+		harness.pi.setActiveTools([...harness.activeTools(), "codemode"]);
+		const result = await loader.execute(
+			"loader",
+			{ tools: ["screenshot"] },
+			undefined,
+			undefined,
+			{} as never,
+		);
+		expect(result.content[0]).toMatchObject({
+			type: "text",
+			text: expect.stringContaining("await tools.computer_use_linux_screenshot({...})"),
+		});
 	});
 
 	it("restores enabled tools from persisted branch state", async () => {
@@ -311,7 +381,11 @@ describe("native Pi extension", () => {
 				};
 			},
 		} as never);
-		expect(result.content).toContainEqual({ type: "text", text: "screenshot" });
+		// Pi 1.10 names the saved image file after the text in the same item.
+		expect(result.content).toContainEqual({
+			type: "text",
+			text: expect.stringMatching(/^screenshot\n\[Image saved to /),
+		});
 		expect(result.content).toContainEqual({ type: "image", data: "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aENsAAAAASUVORK5CYII=", mimeType: "image/png" });
 	});
 
@@ -459,6 +533,8 @@ describe("native Pi extension", () => {
 		);
 		const harness = createPi();
 		createComputerUseLinuxExtension({
+			// No npm/install.js here, so a missing binary never starts a download.
+			packageRoot: agentDir,
 			loadClientModule: () => ({
 				ComputerUseMcpClient: FakeMcpClient as never,
 			}),
@@ -484,6 +560,8 @@ describe("native Pi extension", () => {
 		vi.stubEnv("PATH", ["", ".", "relative-bin"].join(delimiter));
 		const harness = createPi();
 		createComputerUseLinuxExtension({
+			// No npm/install.js here, so a missing binary never starts a download.
+			packageRoot: agentDir,
 			loadClientModule: () => ({
 				ComputerUseMcpClient: FakeMcpClient as never,
 			}),
@@ -505,12 +583,303 @@ describe("native Pi extension", () => {
 		});
 	});
 
+	it("passes the server's settings to the child and nothing else", async () => {
+		const settings = {
+			COMPUTER_USE_LINUX_HYPRLAND_BACKGROUND: "1",
+			COMPUTER_USE_LINUX_PERSIST_REMOTE_DESKTOP: "1",
+			COMPUTER_USE_LINUX_PORTAL_SCROLL_INVERT: "1",
+			COMPUTER_USE_LINUX_XDOTOOL_TYPE_DELAY_MS: "12",
+			NIRI_SOCKET: "/run/user/1000/niri.sock",
+			PIXELFLUX_CU: "8765",
+			PIXELFLUX_CU_TOKEN: "token",
+		};
+		for (const [name, value] of Object.entries(settings)) {
+			vi.stubEnv(name, value);
+		}
+		vi.stubEnv("CUL_PI_TEST_UNRELATED", "1");
+		vi.stubEnv("COMPUTER_USE_LINUX_NOTIFY_ON_COMPLETE", "1");
+		vi.stubEnv("COMPUTER_USE_LINUX_BIN", process.execPath);
+		const harness = createPi();
+		createComputerUseLinuxExtension({
+			// No npm/install.js here, so a missing binary never starts a download.
+			packageRoot: agentDir,
+			loadClientModule: () => ({
+				ComputerUseMcpClient: FakeMcpClient as never,
+			}),
+		})(harness.pi);
+
+		await harness.tools
+			.get("computer_use_linux_doctor")!
+			.execute("one", {}, undefined, undefined, {} as never);
+
+		const env = FakeMcpClient.instances[0]?.options.env;
+		expect(env).toMatchObject(settings);
+		expect(env).not.toHaveProperty("CUL_PI_TEST_UNRELATED");
+		// It would add a tool the generated catalog does not have.
+		expect(env).not.toHaveProperty("COMPUTER_USE_LINUX_NOTIFY_ON_COMPLETE");
+	});
+
+	function stagePackageWithoutBinary() {
+		// What npm 12 leaves when it skips the package's install script.
+		const packageRoot = join(agentDir, "package");
+		mkdirSync(join(packageRoot, "npm"), { recursive: true });
+		copyFileSync(
+			join(REPO_ROOT, "npm", "install.js"),
+			join(packageRoot, "npm", "install.js"),
+		);
+		copyFileSync(
+			join(REPO_ROOT, "package.json"),
+			join(packageRoot, "package.json"),
+		);
+		return packageRoot;
+	}
+
+	it("downloads the package binary on first use, ahead of PATH", async () => {
+		const packageRoot = stagePackageWithoutBinary();
+		const release = join(agentDir, "release-binary");
+		writeFileSync(release, "#!/bin/sh\n");
+		chmodSync(release, 0o755);
+		const pathDir = join(agentDir, "path");
+		mkdirSync(pathDir);
+		writeFileSync(join(pathDir, "computer-use-linux"), "#!/bin/sh\n");
+		chmodSync(join(pathDir, "computer-use-linux"), 0o755);
+		vi.stubEnv("COMPUTER_USE_LINUX_BIN", "");
+		// The installer copies this file instead of downloading a release.
+		vi.stubEnv("COMPUTER_USE_LINUX_LOCAL_BINARY", release);
+		vi.stubEnv("PATH", pathDir);
+		const harness = createPi();
+		createComputerUseLinuxExtension({
+			packageRoot,
+			loadClientModule: () => ({
+				ComputerUseMcpClient: FakeMcpClient as never,
+			}),
+		})(harness.pi);
+		await harness.emit("session_start");
+		const installed = join(
+			packageRoot,
+			"npm",
+			"bin",
+			`computer-use-linux-${process.platform}-${process.arch}`,
+		);
+		expect(existsSync(installed)).toBe(false);
+		expect(harness.notify).not.toHaveBeenCalled();
+
+		await harness.tools
+			.get("computer_use_linux_doctor")!
+			.execute("one", {}, undefined, undefined, {} as never);
+
+		expect(existsSync(installed)).toBe(true);
+		expect(FakeMcpClient.instances[0]?.options.binaryPath).toBe(installed);
+	});
+
+	it("reports a failed first-use download", async () => {
+		const packageRoot = stagePackageWithoutBinary();
+		vi.stubEnv("COMPUTER_USE_LINUX_BIN", "");
+		vi.stubEnv(
+			"COMPUTER_USE_LINUX_LOCAL_BINARY",
+			join(agentDir, "missing-release-binary"),
+		);
+		vi.stubEnv("PATH", join(agentDir, "empty-path"));
+		const harness = createPi();
+		createComputerUseLinuxExtension({
+			packageRoot,
+			loadClientModule: () => ({
+				ComputerUseMcpClient: FakeMcpClient as never,
+			}),
+		})(harness.pi);
+
+		await expect(
+			harness.tools
+				.get("computer_use_linux_doctor")!
+				.execute("one", {}, undefined, undefined, {} as never),
+		).rejects.toThrow(/Downloading it failed: .*install\.js exited with status 1: .*missing-release-binary/);
+		expect(FakeMcpClient.instances).toHaveLength(0);
+	});
+
+	it("retries the download after a PATH fallback fails", async () => {
+		const packageRoot = stagePackageWithoutBinary();
+		const pathDir = join(agentDir, "path");
+		mkdirSync(pathDir);
+		const pathBinary = join(pathDir, "computer-use-linux");
+		writeFileSync(pathBinary, "#!/bin/sh\n");
+		chmodSync(pathBinary, 0o755);
+		FakeMcpClient.failingBinary = pathBinary;
+		vi.stubEnv("COMPUTER_USE_LINUX_BIN", "");
+		vi.stubEnv(
+			"COMPUTER_USE_LINUX_LOCAL_BINARY",
+			join(agentDir, "release-binary"),
+		);
+		vi.stubEnv("PATH", pathDir);
+		const harness = createPi();
+		createComputerUseLinuxExtension({
+			packageRoot,
+			loadClientModule: () => ({
+				ComputerUseMcpClient: FakeMcpClient as never,
+			}),
+		})(harness.pi);
+		const doctor = harness.tools.get("computer_use_linux_doctor")!;
+
+		// The download fails, so the mismatched PATH binary runs.
+		await expect(
+			doctor.execute("one", {}, undefined, undefined, {} as never),
+		).rejects.toThrow(
+			/does not match\. This computer-use-linux came from PATH because downloading the package binary failed: .*release-binary/,
+		);
+		expect(FakeMcpClient.instances[0]?.options.binaryPath).toBe(pathBinary);
+		expect(FakeMcpClient.instances[0]?.closed).toBe(1);
+
+		// The download works now; the next call installs and uses it.
+		writeFileSync(join(agentDir, "release-binary"), "#!/bin/sh\n");
+		chmodSync(join(agentDir, "release-binary"), 0o755);
+		await doctor.execute("two", {}, undefined, undefined, {} as never);
+		expect(FakeMcpClient.instances[1]?.options.binaryPath).toBe(
+			join(
+				packageRoot,
+				"npm",
+				"bin",
+				`computer-use-linux-${process.platform}-${process.arch}`,
+			),
+		);
+	});
+
+	it("keeps a PATH fallback when its call is cancelled", async () => {
+		const packageRoot = stagePackageWithoutBinary();
+		const pathDir = join(agentDir, "path");
+		mkdirSync(pathDir);
+		const pathBinary = join(pathDir, "computer-use-linux");
+		writeFileSync(pathBinary, "#!/bin/sh\n");
+		chmodSync(pathBinary, 0o755);
+		vi.stubEnv("COMPUTER_USE_LINUX_BIN", "");
+		vi.stubEnv(
+			"COMPUTER_USE_LINUX_LOCAL_BINARY",
+			join(agentDir, "missing-release-binary"),
+		);
+		vi.stubEnv("PATH", pathDir);
+		const harness = createPi();
+		createComputerUseLinuxExtension({
+			packageRoot,
+			loadClientModule: () => ({
+				ComputerUseMcpClient: FakeMcpClient as never,
+			}),
+		})(harness.pi);
+		const doctor = harness.tools.get("computer_use_linux_doctor")!;
+		const controller = new AbortController();
+		FakeMcpClient.abortDuringCall = controller;
+
+		// The download fails; the PATH binary's call is cancelled midway.
+		await expect(
+			doctor.execute("one", {}, controller.signal, undefined, {} as never),
+		).rejects.toThrow(/^cancelled by the user$/);
+		expect(FakeMcpClient.instances[0]?.options.binaryPath).toBe(pathBinary);
+		expect(FakeMcpClient.instances[0]?.closed).toBe(0);
+
+		// A cancellation is not a mismatch: the next call reuses that client.
+		await doctor.execute("two", {}, undefined, undefined, {} as never);
+		expect(FakeMcpClient.instances).toHaveLength(1);
+	});
+
+	it("starts no download for a cancelled call", async () => {
+		const packageRoot = stagePackageWithoutBinary();
+		const release = join(agentDir, "release-binary");
+		writeFileSync(release, "#!/bin/sh\n");
+		chmodSync(release, 0o755);
+		vi.stubEnv("COMPUTER_USE_LINUX_BIN", "");
+		vi.stubEnv("COMPUTER_USE_LINUX_LOCAL_BINARY", release);
+		vi.stubEnv("PATH", join(agentDir, "empty-path"));
+		const harness = createPi();
+		createComputerUseLinuxExtension({
+			packageRoot,
+			loadClientModule: () => ({
+				ComputerUseMcpClient: FakeMcpClient as never,
+			}),
+		})(harness.pi);
+		const controller = new AbortController();
+		controller.abort(new Error("cancelled by the user"));
+
+		await expect(
+			harness.tools
+				.get("computer_use_linux_doctor")!
+				.execute("one", {}, controller.signal, undefined, {} as never),
+		).rejects.toThrow("cancelled by the user");
+		expect(existsSync(join(packageRoot, "npm", "bin"))).toBe(false);
+		expect(FakeMcpClient.instances).toHaveLength(0);
+	});
+
+	it("stops waiting for a download when the call is cancelled", async () => {
+		const packageRoot = join(agentDir, "package");
+		mkdirSync(join(packageRoot, "npm"), { recursive: true });
+		// An installer that is still downloading.
+		writeFileSync(
+			join(packageRoot, "npm", "install.js"),
+			"setTimeout(() => {}, 2000);\n",
+		);
+		vi.stubEnv("COMPUTER_USE_LINUX_BIN", "");
+		vi.stubEnv("PATH", join(agentDir, "empty-path"));
+		const harness = createPi();
+		createComputerUseLinuxExtension({
+			packageRoot,
+			loadClientModule: () => ({
+				ComputerUseMcpClient: FakeMcpClient as never,
+			}),
+		})(harness.pi);
+		const controller = new AbortController();
+		const call = harness.tools
+			.get("computer_use_linux_doctor")!
+			.execute("one", {}, controller.signal, undefined, {} as never);
+		const started = Date.now();
+		setTimeout(() => controller.abort(new Error("cancelled by the user")), 100);
+
+		await expect(call).rejects.toThrow("cancelled by the user");
+		expect(Date.now() - started).toBeLessThan(1500);
+		expect(FakeMcpClient.instances).toHaveLength(0);
+	});
+
+	it("starts no server when the session ends during a download", async () => {
+		const packageRoot = join(agentDir, "package");
+		mkdirSync(join(packageRoot, "npm"), { recursive: true });
+		const installed = join(
+			packageRoot,
+			"npm",
+			"bin",
+			`computer-use-linux-${process.platform}-${process.arch}`,
+		);
+		// An installer that finishes after the session is gone.
+		writeFileSync(
+			join(packageRoot, "npm", "install.js"),
+			`const fs = require("node:fs");
+setTimeout(() => {
+	fs.mkdirSync(${JSON.stringify(dirname(installed))}, { recursive: true });
+	fs.writeFileSync(${JSON.stringify(installed)}, "#!/bin/sh\\n", { mode: 0o755 });
+}, 300);
+`,
+		);
+		vi.stubEnv("COMPUTER_USE_LINUX_BIN", "");
+		vi.stubEnv("PATH", join(agentDir, "empty-path"));
+		const harness = createPi();
+		createComputerUseLinuxExtension({
+			packageRoot,
+			loadClientModule: () => ({
+				ComputerUseMcpClient: FakeMcpClient as never,
+			}),
+		})(harness.pi);
+		const call = harness.tools
+			.get("computer_use_linux_doctor")!
+			.execute("one", {}, undefined, undefined, {} as never);
+		await harness.emit("session_shutdown");
+
+		await expect(call).rejects.toThrow("session ended");
+		expect(existsSync(installed)).toBe(true);
+		expect(FakeMcpClient.instances).toHaveLength(0);
+	});
+
 	it("ignores a relative executable override", async () => {
 		const relativeOverride = relative(process.cwd(), process.execPath);
 		vi.stubEnv("COMPUTER_USE_LINUX_BIN", relativeOverride);
 		vi.stubEnv("PATH", "relative-bin");
 		const harness = createPi();
 		createComputerUseLinuxExtension({
+			// No npm/install.js here, so a missing binary never starts a download.
+			packageRoot: agentDir,
 			loadClientModule: () => ({
 				ComputerUseMcpClient: FakeMcpClient as never,
 			}),

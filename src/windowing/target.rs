@@ -4,7 +4,12 @@ use anyhow::{bail, Result};
 use std::future::Future;
 use tokio::time::{sleep_until, timeout_at, Duration, Instant};
 
-const FOCUS_VERIFY_TIMEOUT: Duration = Duration::from_secs(1);
+/// How long focus may take to land, for example across a workspace switch.
+const FOCUS_VERIFY_TRANSITION_TIMEOUT: Duration = Duration::from_secs(1);
+/// Upper bound for one focused-window query. Some backends run several
+/// bounded commands per query (Hyprland runs two `hyprctl` calls of up to
+/// 2 s each), so a query can outlast the transition allowance.
+const FOCUS_VERIFY_QUERY_TIMEOUT: Duration = Duration::from_secs(5);
 const FOCUS_VERIFY_DELAY: Duration = Duration::from_millis(50);
 
 pub async fn list_windows() -> Result<Vec<WindowInfo>> {
@@ -12,7 +17,25 @@ pub async fn list_windows() -> Result<Vec<WindowInfo>> {
 }
 
 pub async fn focused_window() -> Result<Option<WindowInfo>> {
-    current_focused_window().await
+    Ok(focused_window_with_backend().await?.1)
+}
+
+/// The focused window together with the backend that answered, which is known
+/// even when no window has focus.
+pub async fn focused_window_with_backend() -> Result<(String, Option<WindowInfo>)> {
+    if let Some(window) = registry::focused_window_override().await {
+        return Ok((window.backend.clone(), Some(window)));
+    }
+
+    Ok(focused_in(list_windows().await?))
+}
+
+pub(crate) fn focused_in(windows: Vec<WindowInfo>) -> (String, Option<WindowInfo>) {
+    let backend = windows
+        .first()
+        .map(|window| window.backend.clone())
+        .unwrap_or_else(|| registry::UNAVAILABLE_BACKEND.to_string());
+    (backend, windows.into_iter().find(|window| window.focused))
 }
 
 pub async fn focus_window_target(target: &WindowTarget) -> Result<WindowFocusResult> {
@@ -24,9 +47,15 @@ pub async fn focus_window_target(target: &WindowTarget) -> Result<WindowFocusRes
     let requested_window = resolve_window_target(&windows, target)?.clone();
     ensure_backend_can_focus_target(target, &requested_window)?;
 
-    registry::activate_window(&requested_window).await?;
-
-    let focused_window = wait_for_focused_window(&requested_window).await;
+    // GNOME Shell's FocusApp selects an icon in the overview, not a window.
+    // Introspect can safely verify an already focused app, but cannot raise it.
+    let passive = requested_window.backend == registry::GNOME_SHELL_INTROSPECT_BACKEND;
+    let focused_window = if passive {
+        windows.into_iter().find(|window| window.focused)
+    } else {
+        registry::activate_window(&requested_window).await?;
+        wait_for_focused_window(&requested_window).await
+    };
     let exact_window_focused = focused_window
         .as_ref()
         .is_some_and(|window| window.window_id == requested_window.window_id);
@@ -40,8 +69,11 @@ pub async fn focus_window_target(target: &WindowTarget) -> Result<WindowFocusRes
         focused_window,
         exact_window_focused,
         app_focused,
-        note: "Computer Use activated the requested window through the available window backend, then verified focus through a fresh window query."
-            .to_string(),
+        note: if passive {
+            "GNOME Introspect only verifies current app focus. Focus the target manually or install the GNOME Shell extension to activate windows."
+        } else {
+            "Computer Use activated the requested window through the available window backend, then verified focus through a fresh window query."
+        }.to_string(),
     })
 }
 
@@ -58,33 +90,36 @@ pub(crate) fn ensure_backend_can_focus_target(
     Ok(())
 }
 
-async fn current_focused_window() -> Result<Option<WindowInfo>> {
-    Ok(list_windows()
-        .await?
-        .into_iter()
-        .find(|window| window.focused))
-}
-
 async fn wait_for_focused_window(requested_window: &WindowInfo) -> Option<WindowInfo> {
-    wait_for_focused_window_with(requested_window, FOCUS_VERIFY_TIMEOUT, || {
-        registry::focused_window_for_backend(&requested_window.backend)
-    })
+    wait_for_focused_window_with(
+        requested_window,
+        FOCUS_VERIFY_TRANSITION_TIMEOUT,
+        FOCUS_VERIFY_QUERY_TIMEOUT,
+        || registry::focused_window_for_backend(&requested_window.backend),
+    )
     .await
 }
 
 async fn wait_for_focused_window_with<F, Fut>(
     requested_window: &WindowInfo,
-    verify_timeout: Duration,
+    transition_timeout: Duration,
+    query_timeout: Duration,
     mut query: F,
 ) -> Option<WindowInfo>
 where
     F: FnMut() -> Fut,
     Fut: Future<Output = Result<Option<WindowInfo>>>,
 {
-    let deadline = Instant::now() + verify_timeout;
+    // Poll until the transition allowance is over, then run one more query:
+    // a query that started before focus moved can return a stale window, so
+    // the fresh query after it decides. Each query has its own bound, so a
+    // slow backend is not cut off by the transition allowance, while fast
+    // queries that keep reporting another window still fail on time.
+    let deadline = Instant::now() + transition_timeout;
     let mut last_focused_window = None;
     loop {
-        match timeout_at(deadline, query()).await {
+        let started = Instant::now();
+        match timeout_at(started + query_timeout, query()).await {
             Ok(Ok(focused_window)) => {
                 if focused_window
                     .as_ref()
@@ -100,11 +135,10 @@ where
             Err(_) => break,
         }
 
-        let now = Instant::now();
-        if now >= deadline {
+        if started >= deadline {
             break;
         }
-        sleep_until((now + FOCUS_VERIFY_DELAY).min(deadline)).await;
+        sleep_until((Instant::now() + FOCUS_VERIFY_DELAY).min(deadline)).await;
     }
     last_focused_window
 }
@@ -114,7 +148,7 @@ pub fn resolve_window_target<'a>(
     target: &WindowTarget,
 ) -> Result<&'a WindowInfo> {
     if let Some(window_id) = target.window_id {
-        return resolve_window_id_target(windows, target, window_id);
+        return resolve_window_id_target(windows, window_id);
     }
 
     if target.has_terminal_target() {
@@ -138,15 +172,7 @@ pub fn resolve_window_target<'a>(
     }
 
     if let Some(app_id) = normalized_target(target.app_id.as_deref()) {
-        if let Some(window) = windows.iter().find(|window| {
-            window
-                .app_id
-                .as_deref()
-                .is_some_and(|value| value.eq_ignore_ascii_case(&app_id))
-        }) {
-            return Ok(window);
-        }
-        bail!("No window matched app_id {app_id}.");
+        return resolve_app_id_target(windows, &app_id);
     }
 
     if let Some(wm_class) = normalized_target(target.wm_class.as_deref()) {
@@ -177,75 +203,40 @@ pub fn resolve_window_target<'a>(
     bail!("Pass window_id, pid, app_id, wm_class, title, tty, terminal_pid, terminal_command, or terminal_cwd to target a window.");
 }
 
-fn resolve_window_id_target<'a>(
-    windows: &'a [WindowInfo],
-    target: &WindowTarget,
-    window_id: u64,
-) -> Result<&'a WindowInfo> {
-    if let Some(window) = windows.iter().find(|window| window.window_id == window_id) {
+fn resolve_app_id_target<'a>(windows: &'a [WindowInfo], app_id: &str) -> Result<&'a WindowInfo> {
+    if let Some(window) = windows.iter().find(|window| {
+        window
+            .app_id
+            .as_deref()
+            .is_some_and(|value| value.eq_ignore_ascii_case(app_id))
+    }) {
         return Ok(window);
     }
 
-    let matches = windows
-        .iter()
-        .filter(|window| window_id_matches_json_number(window.window_id, window_id))
-        .collect::<Vec<_>>();
-    match matches.as_slice() {
-        [window] => Ok(*window),
-        [] => Err(anyhow::anyhow!("No window matched window_id {window_id}.")),
-        windows => resolve_rounded_window_id_matches(windows, target, window_id),
+    let mut matches = windows.iter().filter(|window| {
+        window
+            .app_id
+            .as_deref()
+            .is_some_and(|value| crate::windowing::types::app_id_matches(value, app_id))
+    });
+    let Some(first) = matches.next() else {
+        bail!("No window matched app_id {app_id}.");
+    };
+    if matches.any(|window| !same_optional_string(&first.app_id, &window.app_id)) {
+        bail!("app_id {app_id} matched multiple applications; use the full app_id.");
     }
+    Ok(first)
 }
 
-fn resolve_rounded_window_id_matches<'a>(
-    windows: &[&'a WindowInfo],
-    target: &WindowTarget,
-    window_id: u64,
-) -> Result<&'a WindowInfo> {
-    let ids = windows
+fn resolve_window_id_target(windows: &[WindowInfo], window_id: u64) -> Result<&WindowInfo> {
+    windows
         .iter()
-        .map(|window| window.window_id.to_string())
-        .collect::<Vec<_>>()
-        .join(", ");
-
-    if has_window_id_disambiguator(target) {
-        let matches = windows
-            .iter()
-            .copied()
-            .filter(|window| window_id_disambiguators_match(window, target))
-            .collect::<Vec<_>>();
-        match matches.as_slice() {
-            [window] => return Ok(*window),
-            [] => bail!(
-                "window_id {window_id} matched multiple windows after JSON number rounding ({ids}), but none matched the provided title, pid, app_id, or wm_class disambiguators."
-            ),
-            _ => {}
-        }
-    }
-
-    bail!(
-        "window_id {window_id} matched multiple windows after JSON number rounding ({ids}); add title, pid, app_id, or wm_class to disambiguate."
-    );
-}
-
-fn has_window_id_disambiguator(target: &WindowTarget) -> bool {
-    target.pid.is_some()
-        || normalized_target(target.app_id.as_deref()).is_some()
-        || normalized_target(target.wm_class.as_deref()).is_some()
-        || normalized_target(target.title.as_deref()).is_some()
-}
-
-fn window_id_disambiguators_match(window: &WindowInfo, target: &WindowTarget) -> bool {
-    target.pid.is_none_or(|pid| window.pid == Some(pid))
-        && optional_exact_match(&window.app_id, target.app_id.as_deref())
-        && optional_exact_match(&window.wm_class, target.wm_class.as_deref())
-        && optional_title_match(&window.title, target.title.as_deref())
-}
-
-fn window_id_matches_json_number(actual: u64, requested: u64) -> bool {
-    const JS_SAFE_INTEGER_MAX: u64 = (1_u64 << 53) - 1;
-    (actual > JS_SAFE_INTEGER_MAX || requested > JS_SAFE_INTEGER_MAX)
-        && (actual as f64) == (requested as f64)
+        .find(|window| window.window_id == window_id)
+        .ok_or_else(|| {
+            anyhow::anyhow!(
+                "No window matched window_id {window_id}. Re-run list_windows and pass a current window_id."
+            )
+        })
 }
 
 fn unique_window_match<'a>(
@@ -397,11 +388,12 @@ mod tests {
 
     #[test]
     fn focus_verification_allows_workspace_transition_latency() {
-        assert!(FOCUS_VERIFY_TIMEOUT >= Duration::from_secs(1));
+        assert!(FOCUS_VERIFY_TRANSITION_TIMEOUT >= Duration::from_secs(1));
+        assert!(FOCUS_VERIFY_QUERY_TIMEOUT >= Duration::from_secs(4));
     }
 
     #[tokio::test]
-    async fn slow_focus_query_cannot_exceed_verification_deadline() {
+    async fn slow_focus_query_is_cut_off_at_its_own_bound() {
         let requested_window = WindowInfo {
             window_id: 1,
             title: None,
@@ -418,14 +410,87 @@ mod tests {
         };
         let started = Instant::now();
 
-        let focused =
-            wait_for_focused_window_with(&requested_window, Duration::from_millis(20), || async {
+        let focused = wait_for_focused_window_with(
+            &requested_window,
+            Duration::from_millis(20),
+            Duration::from_millis(20),
+            || async {
                 tokio::time::sleep(Duration::from_secs(1)).await;
                 Ok::<_, anyhow::Error>(None)
-            })
-            .await;
+            },
+        )
+        .await;
 
         assert!(focused.is_none());
         assert!(started.elapsed() < Duration::from_millis(500));
+    }
+
+    fn focused_test_window(window_id: u64) -> WindowInfo {
+        WindowInfo {
+            window_id,
+            title: None,
+            app_id: None,
+            wm_class: None,
+            pid: None,
+            bounds: None,
+            workspace: None,
+            focused: true,
+            hidden: false,
+            client_type: None,
+            backend: "test".to_string(),
+            terminal: None,
+        }
+    }
+
+    #[tokio::test]
+    async fn slow_fresh_query_verifies_after_a_stale_one() {
+        // Each query takes longer than the whole transition allowance. The
+        // first one started before focus moved and reports the old window;
+        // the next one must still run and see the target.
+        let requested_window = WindowInfo {
+            focused: false,
+            ..focused_test_window(1)
+        };
+        let attempts = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+
+        let focused = wait_for_focused_window_with(
+            &requested_window,
+            Duration::from_millis(20),
+            Duration::from_millis(500),
+            || {
+                let attempts = std::sync::Arc::clone(&attempts);
+                async move {
+                    tokio::time::sleep(Duration::from_millis(60)).await;
+                    let first = attempts.fetch_add(1, std::sync::atomic::Ordering::SeqCst) == 0;
+                    Ok::<_, anyhow::Error>(Some(focused_test_window(if first { 2 } else { 1 })))
+                }
+            },
+        )
+        .await;
+
+        assert_eq!(focused.map(|window| window.window_id), Some(1));
+    }
+
+    #[tokio::test]
+    async fn stale_focus_still_fails_after_the_transition_allowance() {
+        // Fast queries that keep reporting another window stop once the
+        // transition allowance is over; the longer query bound does not
+        // stretch a real focus failure.
+        let requested_window = WindowInfo {
+            focused: false,
+            ..focused_test_window(1)
+        };
+        let started = Instant::now();
+
+        let focused = wait_for_focused_window_with(
+            &requested_window,
+            Duration::from_millis(100),
+            Duration::from_secs(5),
+            || async { Ok::<_, anyhow::Error>(Some(focused_test_window(2))) },
+        )
+        .await;
+
+        assert_eq!(focused.map(|window| window.window_id), Some(2));
+        assert!(started.elapsed() < Duration::from_millis(400));
     }
 }

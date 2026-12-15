@@ -443,7 +443,7 @@ CC-BY-4.0. See https://creativecommons.org/licenses/by/4.0/legalcode for
 the full license text.
 
 ==============================================================================
-cross-spawn@7.0.6 (MIT)
+cross-spawn@7.1.2 (MIT)
 ==============================================================================
 The MIT License (MIT)
 
@@ -646,7 +646,7 @@ ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF OR
 IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
 
 ==============================================================================
-zod@4.5.4 (MIT)
+zod@4.6.7 (MIT)
 ==============================================================================
 MIT License
 

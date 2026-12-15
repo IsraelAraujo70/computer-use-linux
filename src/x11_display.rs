@@ -10,7 +10,8 @@
 //! `GetImage` returns device pixels, the same space xdotool/XTEST and these
 //! window origins use, with no toolkit scaling layer (issue #155).
 //!
-//! Callers must gate on [`is_native_x11_session`] first.
+//! Callers must gate on [`is_native_x11_session`] first, so XWayland under a
+//! Wayland compositor is never used.
 
 use anyhow::{anyhow, bail, Context, Result};
 use std::{
@@ -18,13 +19,16 @@ use std::{
     net::{IpAddr, SocketAddr, TcpStream},
     os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd},
     os::unix::net::UnixStream,
-    sync::atomic::{AtomicU64, Ordering},
+    sync::Mutex,
     time::{Duration, Instant},
 };
 use x11rb::connection::Connection;
+use x11rb::protocol::xkb::ConnectionExt as _;
 use x11rb::protocol::xproto::{
-    Atom, AtomEnum, ConnectionExt as _, ImageFormat, ImageOrder, VisualClass, Window,
+    AtomEnum, ChangeWindowAttributesAux, ConnectionExt as _, EventMask, ImageFormat, ImageOrder,
+    VisualClass, Window,
 };
+use x11rb::protocol::{xkb, Event};
 use x11rb::{
     reexports::x11rb_protocol::{
         parse_display::{parse_display, ConnectAddress},
@@ -41,8 +45,9 @@ pub(crate) const X11_CAPTURE_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// True when this looks like a plain X11 session.
 ///
-/// Requires an X `DISPLAY` and either an explicit `x11` session type or, when
-/// the session type is unset, no `WAYLAND_DISPLAY`.
+/// Requires an X `DISPLAY` and either an explicit `x11` session type or the
+/// absence of a Wayland display, so we never hijack XWayland under a Wayland
+/// compositor (where a native backend should answer instead).
 pub(crate) fn is_native_x11_session() -> bool {
     if env_nonempty("DISPLAY").is_none() {
         return false;
@@ -78,38 +83,10 @@ where
 
 /// The deadline is enforced in the transport itself, including handshake and
 /// every reply. Timing out a JoinHandle would leave its blocking task alive.
-/// A long-lived connection moves it with [`X11Display::set_deadline`].
 pub(crate) struct DeadlineStream {
     inner: DefaultStream,
-    /// When the stream was made; the deadline is stored relative to it.
-    base: Instant,
-    deadline_nanos: AtomicU64,
+    deadline: Mutex<Instant>,
 }
-
-impl DeadlineStream {
-    fn new(inner: DefaultStream, deadline: Instant) -> Self {
-        let stream = Self {
-            inner,
-            base: Instant::now(),
-            deadline_nanos: AtomicU64::new(0),
-        };
-        stream.set_deadline(deadline);
-        stream
-    }
-
-    fn deadline(&self) -> Instant {
-        self.base + Duration::from_nanos(self.deadline_nanos.load(Ordering::Acquire))
-    }
-
-    fn set_deadline(&self, deadline: Instant) {
-        let nanos = deadline.saturating_duration_since(self.base).as_nanos();
-        self.deadline_nanos
-            .store(u64::try_from(nanos).unwrap_or(u64::MAX), Ordering::Release);
-    }
-}
-
-/// An X connection whose every round trip fails once its deadline passes.
-pub(crate) type X11Connection = RustConnection<DeadlineStream>;
 
 fn remaining(deadline: Instant) -> io::Result<Duration> {
     deadline
@@ -148,33 +125,47 @@ fn poll_until(fd: RawFd, mode: PollMode, deadline: Instant) -> io::Result<()> {
 
 impl Stream for DeadlineStream {
     fn poll(&self, mode: PollMode) -> io::Result<()> {
-        poll_until(self.inner.as_raw_fd(), mode, self.deadline())
+        poll_until(self.inner.as_raw_fd(), mode, *self.deadline.lock().unwrap())
     }
     fn read(&self, buf: &mut [u8], fds: &mut Vec<RawFdContainer>) -> io::Result<usize> {
-        remaining(self.deadline())?;
+        remaining(*self.deadline.lock().unwrap())?;
         self.inner.read(buf, fds)
     }
     fn write(&self, buf: &[u8], fds: &mut Vec<RawFdContainer>) -> io::Result<usize> {
-        remaining(self.deadline())?;
+        remaining(*self.deadline.lock().unwrap())?;
         self.inner.write(buf, fds)
     }
 }
 
-pub(crate) fn connect_unix(path: &str, deadline: Instant) -> io::Result<UnixStream> {
-    remaining(deadline)?;
+/// A new nonblocking, close-on-exec Unix stream socket.
+pub(crate) fn nonblocking_unix_socket() -> io::Result<OwnedFd> {
+    #[cfg(target_os = "linux")]
+    let kind = libc::SOCK_STREAM | libc::SOCK_CLOEXEC | libc::SOCK_NONBLOCK;
+    // macOS has no SOCK_* flags; set them on the descriptor below.
+    #[cfg(not(target_os = "linux"))]
+    let kind = libc::SOCK_STREAM;
     // SAFETY: socket returns a new descriptor owned below or -1 on failure.
-    let raw = unsafe {
-        libc::socket(
-            libc::AF_UNIX,
-            libc::SOCK_STREAM | libc::SOCK_CLOEXEC | libc::SOCK_NONBLOCK,
-            0,
-        )
-    };
+    let raw = unsafe { libc::socket(libc::AF_UNIX, kind, 0) };
     if raw == -1 {
         return Err(io::Error::last_os_error());
     }
     // SAFETY: raw is a new owned descriptor.
     let fd = unsafe { OwnedFd::from_raw_fd(raw) };
+    #[cfg(not(target_os = "linux"))]
+    // SAFETY: fcntl on a descriptor this function owns.
+    unsafe {
+        if libc::fcntl(raw, libc::F_SETFD, libc::FD_CLOEXEC) == -1
+            || libc::fcntl(raw, libc::F_SETFL, libc::O_NONBLOCK) == -1
+        {
+            return Err(io::Error::last_os_error());
+        }
+    }
+    Ok(fd)
+}
+
+pub(crate) fn connect_unix(path: &str, deadline: Instant) -> io::Result<UnixStream> {
+    remaining(deadline)?;
+    let fd = nonblocking_unix_socket()?;
     // SAFETY: zero is valid for sockaddr_un; all used fields are filled below.
     let mut address: libc::sockaddr_un = unsafe { std::mem::zeroed() };
     address.sun_family = libc::AF_UNIX as _;
@@ -241,29 +232,123 @@ fn tcp_addresses(host: &str, port: u16, deadline: Instant) -> Result<Vec<SocketA
 }
 
 pub(crate) struct X11Display {
-    conn: X11Connection,
+    conn: RustConnection<DeadlineStream>,
     root: Window,
     screen: usize,
 }
 
-/// The window that takes input at a root point, as far as the X server says.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct WindowAtPoint {
-    pub window: Window,
-    /// Its `_NET_WM_PID`, when it names its process.
-    pub pid: Option<u32>,
-    /// Its `_NET_WM_NAME`, else `WM_NAME`.
-    pub title: Option<String>,
+impl X11Display {
+    /// The connection, for callers that keep one open across calls.
+    pub(crate) fn conn(&self) -> &RustConnection<DeadlineStream> {
+        &self.conn
+    }
+
+    pub(crate) fn root(&self) -> Window {
+        self.root
+    }
+
+    /// Moves the transport deadline to limit from now, so a long-lived
+    /// connection stays bounded per call.
+    pub(crate) fn extend_deadline(&self, limit: Duration) {
+        *self.conn.stream().deadline.lock().unwrap() = Instant::now() + limit;
+    }
 }
 
-impl std::fmt::Display for WindowAtPoint {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "window 0x{:x}", self.window)?;
-        if let Some(title) = self.title.as_deref().filter(|title| !title.is_empty()) {
-            write!(f, " \"{title}\"")?;
+/// Observe layout and focus events for the complete xdotool dispatch. Unlike
+/// comparing only before/after hashes, this catches a layout changed and then
+/// restored during one call. It deliberately ignores core MappingNotify:
+/// xdotool temporarily maps spare keycodes for otherwise unavailable symbols.
+pub(crate) struct X11TypingGuard {
+    display: X11Display,
+    mapping: (u8, Vec<u32>),
+    group: xkb::Group,
+    focus: Window,
+}
+
+impl X11TypingGuard {
+    pub(crate) fn start() -> Result<Self> {
+        let display = X11Display::connect()?;
+        let conn = &display.conn;
+        let focus = conn.get_input_focus()?.reply()?.focus;
+        // PointerRoot (1) is not a window: focus can follow pointer motion
+        // without an observable focus event on the current target.
+        if focus == 1 {
+            bail!("X11 keyboard monitoring does not support PointerRoot; input follows the window under the pointer");
         }
-        if let Some(pid) = self.pid {
-            write!(f, " (pid {pid})")?;
+        // GetInputFocus stays unchanged during an active keyboard grab. Core
+        // focus events still report NotifyGrab/NotifyUngrab, including when
+        // the application itself reads keyboard input through XInput2.
+        let monitor_window = if focus > 1 { focus } else { display.root };
+        conn.change_window_attributes(
+            monitor_window,
+            &ChangeWindowAttributesAux::new().event_mask(EventMask::FOCUS_CHANGE),
+        )?
+        .check()?;
+        if !conn.xkb_use_extension(1, 0)?.reply()?.supported {
+            bail!("X11 keyboard layout monitoring requires XKB");
+        }
+        conn.xkb_select_events(
+            xkb::ID::USE_CORE_KBD.into(),
+            xkb::EventType::default(),
+            xkb::EventType::NEW_KEYBOARD_NOTIFY | xkb::EventType::NAMES_NOTIFY,
+            xkb::MapPart::default(),
+            xkb::MapPart::default(),
+            &xkb::SelectEventsAux::default(),
+        )?
+        .check()?;
+        let mapping = display.keyboard_mapping()?;
+        let group = conn
+            .xkb_get_state(xkb::ID::USE_CORE_KBD.into())?
+            .reply()?
+            .group;
+        // Finish registration and discard events preceding the dispatch boundary.
+        conn.get_input_focus()?.reply()?;
+        while conn.poll_for_event()?.is_some() {
+            remaining(*conn.stream().deadline.lock().unwrap())?;
+        }
+        Ok(Self {
+            display,
+            mapping,
+            group,
+            focus,
+        })
+    }
+
+    pub(crate) fn verify(self) -> Result<()> {
+        let conn = &self.display.conn;
+        // Dispatch can take longer than a query. Renew the transport deadline
+        // only after xdotool exits, keeping setup and verification bounded.
+        *conn.stream().deadline.lock().unwrap() = Instant::now() + X11_QUERY_TIMEOUT;
+        let mapping = self.display.keyboard_mapping()?;
+        let group = conn
+            .xkb_get_state(xkb::ID::USE_CORE_KBD.into())?
+            .reply()?
+            .group;
+        let focus = conn.get_input_focus()?.reply()?.focus;
+        let mut changed = self.mapping != mapping || self.group != group;
+        let mut diverted = self.focus != focus;
+        while let Some(event) = conn.poll_for_event()? {
+            remaining(*conn.stream().deadline.lock().unwrap())?;
+            // FocusIn also catches a grab ending after the monitor started.
+            if matches!(event, Event::FocusOut(_) | Event::FocusIn(_)) {
+                diverted = true;
+            }
+            // Xorg also emits NewKeyboardNotify for xdotool's temporary
+            // scratch-keycode SetMap requests. Those are not layout loads.
+            // Persistent mapping differences are checked above; names and
+            // GetKeyboardByName loads still catch br -> us -> br replacements.
+            if matches!(event, Event::XkbNamesNotify(_))
+                || matches!(event, Event::XkbNewKeyboardNotify(ref event)
+                    if event.request_minor != xkb::SET_MAP_REQUEST)
+            {
+                changed = true;
+            }
+        }
+        if changed {
+            bail!("X11 keyboard layout changed during type_text; dispatched text may be substituted or missing. Inspect the target before submitting or retrying; do not retry blindly.");
+        }
+        if diverted {
+            bail!("X11 keyboard focus changed or was grabbed during type_text; some dispatched text may have been diverted or lost. Inspect the target before submitting or retrying; do not retry blindly.");
         }
         Ok(())
     }
@@ -276,22 +361,38 @@ pub(crate) struct RootImage {
     pub rgb: Vec<u8>,
 }
 
+/// `_NET_FRAME_EXTENTS`: decoration widths the WM adds around the client area.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct FrameExtents {
+    pub left: u32,
+    pub right: u32,
+    pub top: u32,
+    pub bottom: u32,
+}
+
 impl X11Display {
+    fn keyboard_mapping(&self) -> Result<(u8, Vec<u32>)> {
+        let setup = self.conn.setup();
+        let count = setup.max_keycode - setup.min_keycode + 1;
+        let reply = self
+            .conn
+            .get_keyboard_mapping(setup.min_keycode, count)?
+            .reply()?;
+        Ok((reply.keysyms_per_keycode, reply.keysyms))
+    }
+
     /// Connect to the display named by `DISPLAY`, authenticating with
     /// `XAUTHORITY` or `~/.Xauthority` the same way Xlib clients do.
     pub(crate) fn connect() -> Result<Self> {
         Self::connect_until(Instant::now() + X11_QUERY_TIMEOUT)
     }
 
-    /// Connect to the display named by `DISPLAY`; the handshake and every
-    /// later round trip fail once `deadline` passes.
-    pub(crate) fn connect_until(deadline: Instant) -> Result<Self> {
+    fn connect_until(deadline: Instant) -> Result<Self> {
         let display = env::var("DISPLAY").context("DISPLAY is not set")?;
         Self::connect_named(&display, deadline)
     }
 
-    /// Connect to `display` (`host:number.screen` syntax) under `deadline`.
-    pub(crate) fn connect_named(display: &str, deadline: Instant) -> Result<Self> {
+    fn connect_named(display: &str, deadline: Instant) -> Result<Self> {
         let parsed = parse_display(Some(display))?;
         let screen = usize::from(parsed.screen);
         let mut last_error = anyhow!("no X11 connection addresses");
@@ -330,7 +431,10 @@ impl X11Display {
             .unwrap_or(None)
             .unwrap_or_default();
         let conn = RustConnection::connect_to_stream_with_auth_info(
-            DeadlineStream::new(inner, deadline),
+            DeadlineStream {
+                inner,
+                deadline: Mutex::new(deadline),
+            },
             screen,
             auth_name,
             auth_data,
@@ -345,62 +449,12 @@ impl X11Display {
         Ok(Self { conn, root, screen })
     }
 
-    /// The connection, for protocol work this module has no method for.
-    pub(crate) fn connection(&self) -> &X11Connection {
-        &self.conn
-    }
-
-    /// The root window of the `DISPLAY` screen.
-    pub(crate) fn root(&self) -> Window {
-        self.root
-    }
-
-    /// Moves the deadline every later round trip must meet, for a
-    /// connection that outlives one query (a drag, a held clipboard).
-    pub(crate) fn set_deadline(&self, deadline: Instant) {
-        self.conn.stream().set_deadline(deadline);
-    }
-
-    /// Whether the deadline has passed, so a failed round trip timed out.
-    pub(crate) fn deadline_passed(&self) -> bool {
-        remaining(self.conn.stream().deadline()).is_err()
-    }
-
-    /// Adds why `error` happened when the deadline passed: the X server did
-    /// not answer `what` in time.
-    pub(crate) fn explain_timeout(&self, error: anyhow::Error, what: &str) -> anyhow::Error {
-        if self.deadline_passed() {
-            error.context(format!("the X server did not answer {what} in time"))
-        } else {
-            error
-        }
-    }
-
     /// `DISPLAY` screen size and root depth, for doctor.
     pub(crate) fn describe(&self) -> String {
         let screen = &self.conn.setup().roots[self.screen];
         format!(
             "native X11 root window {}x{}, depth {}",
             screen.width_in_pixels, screen.height_in_pixels, screen.root_depth
-        )
-    }
-
-    /// Whether the X server lets this client read root-window pixels, the
-    /// one thing a screenshot needs: a single 1x1 `GetImage`.
-    pub(crate) fn can_read_root(&self) -> bool {
-        self.conn
-            .get_image(ImageFormat::Z_PIXMAP, self.root, 0, 0, 1, 1, !0)
-            .ok()
-            .and_then(|cookie| cookie.reply().ok())
-            .is_some()
-    }
-
-    /// Root window size in pixels: the space of screenshots and XTEST input.
-    pub(crate) fn root_size(&self) -> (u32, u32) {
-        let screen = &self.conn.setup().roots[self.screen];
-        (
-            u32::from(screen.width_in_pixels),
-            u32::from(screen.height_in_pixels),
         )
     }
 
@@ -450,63 +504,6 @@ impl X11Display {
         })
     }
 
-    /// The window at root point `(x, y)`: walking down the stack of mapped
-    /// windows containing the point, the deepest one with `_NET_WM_PID`
-    /// (the app's client window, not the window manager's frame), else the
-    /// deepest window there. `None` when only the root is there.
-    pub(crate) fn window_at(&self, (x, y): (i16, i16)) -> Result<Option<WindowAtPoint>> {
-        let atom =
-            |name: &[u8]| -> Result<Atom> { Ok(self.conn.intern_atom(false, name)?.reply()?.atom) };
-        let pid_atom = atom(b"_NET_WM_PID")?;
-        let mut window = self.root;
-        let mut deepest = None;
-        let mut owned = None;
-        for _ in 0..32 {
-            let child = self
-                .conn
-                .translate_coordinates(self.root, window, x, y)?
-                .reply()?
-                .child;
-            if child == x11rb::NONE {
-                break;
-            }
-            let pid = self
-                .conn
-                .get_property(false, child, pid_atom, AtomEnum::CARDINAL, 0, 1)?
-                .reply()?
-                .value32()
-                .and_then(|mut values| values.next());
-            if pid.is_some() {
-                owned = Some((child, pid));
-            }
-            deepest = Some(child);
-            window = child;
-        }
-        let Some((window, pid)) = owned.or(deepest.map(|window| (window, None))) else {
-            return Ok(None);
-        };
-        Ok(Some(WindowAtPoint {
-            window,
-            pid,
-            title: self.title(window)?,
-        }))
-    }
-
-    /// A window's `_NET_WM_NAME`, else its `WM_NAME`.
-    fn title(&self, window: Window) -> Result<Option<String>> {
-        let net_wm_name = self.conn.intern_atom(false, b"_NET_WM_NAME")?.reply()?.atom;
-        for property in [net_wm_name, AtomEnum::WM_NAME.into()] {
-            let reply = self
-                .conn
-                .get_property(false, window, property, AtomEnum::ANY, 0, 256)?
-                .reply()?;
-            if !reply.value.is_empty() {
-                return Ok(Some(String::from_utf8_lossy(&reply.value).into_owned()));
-            }
-        }
-        Ok(None)
-    }
-
     /// Absolute root-window origin of each window's client area, the value
     /// `xwininfo` prints as "Absolute upper-left". Requests are pipelined, so
     /// this costs one round trip for the whole list. `None` marks a window that
@@ -530,6 +527,53 @@ impl X11Display {
             })
             .collect()
     }
+
+    /// The WM's `_NET_FRAME_EXTENTS` for `window`, or `None` when the WM does
+    /// not publish it.
+    pub(crate) fn frame_extents(&self, window: Window) -> Result<Option<FrameExtents>> {
+        let atom = self
+            .conn
+            .intern_atom(true, b"_NET_FRAME_EXTENTS")?
+            .reply()
+            .context("failed to intern _NET_FRAME_EXTENTS")?
+            .atom;
+        if atom == x11rb::NONE {
+            return Ok(None);
+        }
+        let reply = self
+            .conn
+            .get_property(false, window, atom, AtomEnum::CARDINAL, 0, 4)?
+            .reply()
+            .context("failed to read _NET_FRAME_EXTENTS")?;
+        Ok(parse_frame_extents(
+            reply.value32().map(|values| values.collect::<Vec<_>>()),
+        ))
+    }
+}
+
+fn parse_frame_extents(values: Option<Vec<u32>>) -> Option<FrameExtents> {
+    match values.as_deref() {
+        Some(&[left, right, top, bottom]) => Some(FrameExtents {
+            left,
+            right,
+            top,
+            bottom,
+        }),
+        _ => None,
+    }
+}
+
+/// Frame (outer) origin from a client origin and the WM's extents. With the
+/// default NorthWest gravity this is the point `wmctrl -e 0,x,y,...` places.
+pub(crate) fn frame_origin(client_origin: (i32, i32), extents: FrameExtents) -> (i32, i32) {
+    (
+        client_origin
+            .0
+            .saturating_sub(i32::try_from(extents.left).unwrap_or(i32::MAX)),
+        client_origin
+            .1
+            .saturating_sub(i32::try_from(extents.top).unwrap_or(i32::MAX)),
+    )
 }
 
 /// How the server packs one ZPixmap scanline, from the connection setup and
@@ -596,64 +640,9 @@ fn channel_to_u8(pixel: u32, mask: u32) -> u8 {
     }
 }
 
-/// A fake X server for deadline tests: it accepts one client, completes the
-/// handshake, then never answers a request. Returns its display name.
-#[cfg(test)]
-pub(crate) fn stalled_x_server() -> String {
-    use std::io::{Read, Write};
-    use std::net::TcpListener;
-    use x11rb::protocol::xproto::{Screen, Setup};
-    use x11rb::reexports::x11rb_protocol::x11_utils::Serialize;
-
-    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-    let port = listener.local_addr().unwrap().port();
-    assert!(port >= 6000);
-    std::thread::spawn(move || {
-        let Ok((mut peer, _)) = listener.accept() else {
-            return;
-        };
-        let mut header = [0; 12];
-        peer.read_exact(&mut header).unwrap();
-        let name = u16::from_ne_bytes([header[6], header[7]]) as usize;
-        let data = u16::from_ne_bytes([header[8], header[9]]) as usize;
-        let mut auth = vec![0; name.div_ceil(4) * 4 + data.div_ceil(4) * 4];
-        peer.read_exact(&mut auth).unwrap();
-        let mut setup = Setup {
-            status: 1,
-            protocol_major_version: 11,
-            resource_id_base: 0x02000000,
-            resource_id_mask: 0x001fffff,
-            maximum_request_length: u16::MAX,
-            roots: vec![Screen {
-                root: 1,
-                width_in_pixels: 16,
-                height_in_pixels: 16,
-                ..Screen::default()
-            }],
-            ..Setup::default()
-        };
-        setup.length = ((setup.serialize().len() - 8) / 4) as u16;
-        peer.write_all(&setup.serialize()).unwrap();
-        let mut requests = Vec::new();
-        let _ = peer.read_to_end(&mut requests);
-    });
-    format!("127.0.0.1:{}", port - 6000)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn a_moved_deadline_bounds_later_round_trips() {
-        let display =
-            X11Display::connect_named(&stalled_x_server(), Instant::now() + Duration::from_secs(5))
-                .unwrap();
-        let started = Instant::now();
-        display.set_deadline(started + Duration::from_millis(100));
-        assert!(!display.can_read_root());
-        assert!(started.elapsed() < Duration::from_secs(1));
-    }
 
     #[test]
     fn stalled_servers_release_queries_and_runtime() {
@@ -670,7 +659,7 @@ mod tests {
             env::set_var("DISPLAY", format!("127.0.0.1:{}", port - 6000));
             env::set_var("XAUTHORITY", "/dev/null");
             let server = std::thread::spawn(move || {
-                for index in 0..5 {
+                for index in 0..6 {
                     let (mut peer, _) = listener.accept().unwrap();
                     let mut header = [0; 12];
                     peer.read_exact(&mut header).unwrap();
@@ -718,8 +707,15 @@ mod tests {
                             .is_err()
                     );
                 }
-                // All reply consumers share the deadline, including the
+                // All reply consumers share the deadline, including geometry,
                 // screenshot and the pipelined per-window origin queries.
+                assert!(
+                    with_x11_display(Duration::from_millis(70), |display| display
+                        .frame_extents(1))
+                    .await
+                    .unwrap()
+                    .is_err()
+                );
                 assert!(
                     with_x11_display(Duration::from_millis(70), |display| display.capture_root())
                         .await
@@ -768,19 +764,27 @@ mod tests {
     }
 
     #[test]
+    #[cfg(target_os = "linux")]
     fn unix_connect_fails_promptly_when_listen_queue_is_full() {
         use std::os::unix::net::UnixListener;
-        let path = format!(
-            "/tmp/computer-use-linux-x11-deadline-{}-{}",
-            std::process::id(),
-            getrandom::u64().unwrap()
+        let path = crate::test_sockets::socket_fixture(
+            &format!(
+                "cul-x11-deadline-{}-{}",
+                std::process::id(),
+                getrandom::u64().unwrap()
+            ),
+            "",
         );
         let listener = UnixListener::bind(&path).unwrap();
         // SAFETY: listener owns a valid listening socket; shrink its backlog.
         assert_eq!(unsafe { libc::listen(listener.as_raw_fd(), 0) }, 0);
         let queued = UnixStream::connect(&path).unwrap();
+        // Like its X11 and Wayland callers, connect_unix takes UTF-8 paths.
+        let text = path
+            .to_str()
+            .expect("connect_unix needs a UTF-8 TMPDIR or XDG_RUNTIME_DIR");
         let started = Instant::now();
-        assert!(connect_unix(&path, started + Duration::from_millis(70)).is_err());
+        assert!(connect_unix(text, started + Duration::from_millis(70)).is_err());
         assert!(started.elapsed() < Duration::from_millis(500));
         drop(queued);
         drop(listener);
@@ -878,5 +882,39 @@ mod tests {
             ..BGRX
         };
         assert!(zpixmap_to_rgb(&[0; 4], 1, 1, &one_bit).is_err());
+    }
+
+    #[test]
+    fn frame_extents_need_exactly_four_cardinals() {
+        assert_eq!(
+            parse_frame_extents(Some(vec![1, 1, 22, 5])),
+            Some(FrameExtents {
+                left: 1,
+                right: 1,
+                top: 22,
+                bottom: 5
+            })
+        );
+        assert_eq!(parse_frame_extents(None), None);
+        assert_eq!(parse_frame_extents(Some(vec![1, 1, 22])), None);
+        assert_eq!(parse_frame_extents(Some(vec![])), None);
+    }
+
+    #[test]
+    fn frame_origin_subtracts_left_and_top_extents() {
+        // openbox measurement: client at 301,222 with extents 1,1,22,5 was
+        // placed by `wmctrl -e 0,300,200,...`.
+        let extents = FrameExtents {
+            left: 1,
+            right: 1,
+            top: 22,
+            bottom: 5,
+        };
+        assert_eq!(frame_origin((301, 222), extents), (300, 200));
+        assert_eq!(
+            frame_origin((0, 0), FrameExtents::default()),
+            (0, 0),
+            "an undecorated window's frame is its client area"
+        );
     }
 }

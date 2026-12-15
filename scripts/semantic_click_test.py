@@ -14,8 +14,10 @@ import sys
 import tempfile
 import time
 
+from socket_fixture import INDICATOR_SOCKET, private_bus_config, socket_tempdir
 
-def rpc(proc, request):
+
+def rpc(proc, request, *, expect_error=False):
     proc.stdin.write(json.dumps(request) + '\n')
     proc.stdin.flush()
     if 'id' not in request:
@@ -31,7 +33,7 @@ def rpc(proc, request):
         if response.get('id') == request['id']:
             assert 'error' not in response, response
             result = response['result']
-            assert not result.get('isError'), result
+            assert result.get('isError', False) is expect_error, result
             return result
     raise TimeoutError('MCP response timeout')
 
@@ -43,14 +45,19 @@ def payload(result):
 def main():
     binary = str(Path(sys.argv[1]).resolve())
     if not os.environ.get('CUL_CLICK_PRIVATE_BUS'):
-        with tempfile.TemporaryDirectory(prefix='cul-click-test-', dir='/tmp') as tmp:
+        # runtime/ is the server's runtime dir and the private bus's.
+        with socket_tempdir('cul-click-test-', [f'runtime/{INDICATOR_SOCKET}'], bus_dir='runtime') as tmp:
             env = os.environ.copy()
             env.update(CUL_CLICK_PRIVATE_BUS='1', XDG_CONFIG_HOME=tmp+'/config', XDG_RUNTIME_DIR=tmp+'/runtime', GIO_USE_VFS='local', GVFS_DISABLE_FUSE='1', CU_DISABLE_ABS_POINTER='1', COMPUTER_USE_LINUX_FORCE_YDOTOOL_POINTER='1', YDOTOOL_SOCKET=tmp+'/no-pointer.sock', XDG_SESSION_TYPE='x11', XDG_CURRENT_DESKTOP='Openbox')
             for key in ('AT_SPI_BUS_ADDRESS', 'WAYLAND_DISPLAY', 'GSETTINGS_BACKEND'):
                 env.pop(key, None)
             for folder in ('config', 'runtime'):
                 Path(tmp, folder).mkdir(mode=0o700)
-            session = subprocess.Popen(['dbus-run-session', '--', '/usr/bin/python3', __file__, binary], env=env, start_new_session=True)
+            # gsettings and AT-SPI start dconf and the a11y bus by activation;
+            # no other service can.
+            config = private_bus_config(Path(tmp, 'bus.conf'), Path(tmp, 'runtime'),
+                                        services=('ca.desrt.dconf', 'org.a11y.Bus'))
+            session = subprocess.Popen(['dbus-run-session', '--config-file', str(config), '--', '/usr/bin/python3', __file__, binary], env=env, start_new_session=True)
             try:
                 assert session.wait(timeout=90) == 0, 'private integration session failed'
             finally:
@@ -115,11 +122,11 @@ Gtk.main()
                 else:
                     raise AssertionError('Button did not activate')
                 print(json.dumps({'scale':scale,'bounds':nodes[0]['bounds'],'activated':True,'message':result['message']}), flush=True)
-                blocked = payload(rpc(mcp, {'jsonrpc':'2.0','id':31,'method':'tools/call','params':{'name':'click','arguments':{'x':0,'y':0}}}))
+                blocked = payload(rpc(mcp, {'jsonrpc':'2.0','id':31,'method':'tools/call','params':{'name':'click','arguments':{'x':0,'y':0}}}, expect_error=True))
                 assert not blocked['ok'], 'physical pointer fallback was not disabled'
                 entries = [n for n in state['accessibility_tree'] if n.get('name') == 'ENTRY_TEST']
                 assert len(entries) == 1, state
-                entry_result = payload(rpc(mcp, {'jsonrpc':'2.0','id':32,'method':'tools/call','params':{'name':'click','arguments':{'element_index':entries[0]['index']}}}))
+                entry_result = payload(rpc(mcp, {'jsonrpc':'2.0','id':32,'method':'tools/call','params':{'name':'click','arguments':{'element_index':entries[0]['index']}}}, expect_error=True))
                 assert not entry_result['ok'], 'entry click bypassed the disabled pointer path'
                 time.sleep(.1)
                 evidence.seek(0)

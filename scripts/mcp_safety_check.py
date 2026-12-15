@@ -10,38 +10,41 @@ import pathlib
 import re
 import select
 import shutil
+import socket
 import subprocess
 import sys
 import tempfile
 from typing import Any
 
+from socket_fixture import INDICATOR_SOCKET, socket_tempdir
+
 
 EXPECTED_TOOLS = {
     "doctor",
+    "setup_accessibility",
+    "setup_window_targeting",
+    "reset_portal_session",
     "list_apps",
     "get_app_state",
-    "find_elements",
-    "wait_for",
-    "ocr",
+    "get_tree_page",
     "list_windows",
     "focused_window",
     "screenshot",
     "activate_window",
+    "move_window",
+    "resize_window",
     "click",
     "drag",
-    "drop_files",
     "scroll",
     "press_key",
     "type_text",
     "perform_action",
     "set_value",
-    "fill_form",
-    "app",
-    "wait",
-    "notification",
-    "scrape",
+    "run_batch",
 }
 SHELL_TOOL = "run_shell"
+COMPLETION_TOOL = "complete_interaction"
+REPL_TOOLS = {"js", "js_reset"}
 
 INJECTION_PATTERNS = [
     re.compile(pattern, re.IGNORECASE)
@@ -92,42 +95,92 @@ SEMANTIC_SELECTORS = {
 
 OBJECT_REF_SELECTORS = SEMANTIC_SELECTORS | {"element_identifier"}
 
+# type_text and press_key deliver in the background through these.
+BACKGROUND_KEYBOARD_PROPS = {
+    "delivery",
+    "element_index",
+    "snapshot_id",
+    "element_identifier",
+    "role",
+    "name",
+    "states",
+    "browser_tab",
+}
+
+POST_ACTION_CAPTURE_TOOLS = {
+    "activate_window",
+    "move_window",
+    "resize_window",
+    "click",
+    "drag",
+    "scroll",
+    "press_key",
+    "type_text",
+    "perform_action",
+    "set_value",
+}
+
+POST_ACTION_CAPTURE_PROPS = {
+    "screenshot_after",
+    "include_tree",
+    "format",
+    "quality",
+    "scale",
+    "max_width",
+    "max_height",
+    "max_bytes",
+    "screenshot_file_path",
+}
+
 READ_ONLY_TOOLS = {
     "doctor",
     "list_apps",
     "get_app_state",
-    "find_elements",
-    "wait_for",
-    "ocr",
+    "get_tree_page",
     "list_windows",
     "focused_window",
-    "wait",
-    "scrape",
 }
 
 DESTRUCTIVE_MUTATING_TOOLS = {
     "click",
     "drag",
-    "drop_files",
     "press_key",
     "type_text",
     "perform_action",
     "set_value",
-    "fill_form",
+    "run_batch",
+    "js",
     SHELL_TOOL,
 }
 
 NON_DESTRUCTIVE_MUTATING_TOOLS = EXPECTED_TOOLS - READ_ONLY_TOOLS - DESTRUCTIVE_MUTATING_TOOLS
 
-IDEMPOTENT_TOOLS = READ_ONLY_TOOLS | {"activate_window"}
+IDEMPOTENT_TOOLS = READ_ONLY_TOOLS | {
+    "setup_accessibility",
+    "setup_window_targeting",
+    "reset_portal_session",
+    "activate_window",
+    "move_window",
+    "resize_window",
+    "js_reset",
+}
 
-OPEN_WORLD_TOOLS = (EXPECTED_TOOLS | {SHELL_TOOL}) - {"doctor", "wait"}
+OPEN_WORLD_TOOLS = (EXPECTED_TOOLS | REPL_TOOLS | {SHELL_TOOL, COMPLETION_TOOL}) - {
+    "doctor",
+    "setup_accessibility",
+    "setup_window_targeting",
+    "reset_portal_session",
+    "js_reset",
+}
 
 
 class McpClient:
     def __init__(self, binary: pathlib.Path, extra_env: dict[str, str] | None = None):
         child_env = os.environ.copy()
         child_env["COMPUTER_USE_LINUX_ENABLE_SHELL"] = "0"
+        child_env["COMPUTER_USE_LINUX_ENABLE_REPL"] = "0"
+        child_env["COMPUTER_USE_LINUX_REPL_ONLY"] = "0"
+        child_env["COMPUTER_USE_LINUX_NOTIFY_ON_COMPLETE"] = "0"
         if extra_env:
             child_env.update(extra_env)
         self.process = subprocess.Popen(
@@ -249,9 +302,12 @@ def assert_tool_annotations(tool: dict[str, Any]) -> None:
 
 
 def assert_screenshot_error_contract(binary: pathlib.Path) -> None:
-    # Window listing fails against stub clients and an unreachable display, so
-    # a targeted screenshot fails without connecting to the user's desktop.
-    with tempfile.TemporaryDirectory(prefix="cul-mcp-") as temporary:
+    # Supply an unfocused window without connecting to the user's desktop.
+    # niri validates the socket's type before invoking its CLI, so keep a
+    # private socket bound even though the fixture CLI answers every query.
+    # The fixture is the server's runtime dir, where its capture handshake
+    # names the overlay socket, the longest one here.
+    with socket_tempdir("cul-mcp-", [INDICATOR_SOCKET]) as temporary:
         fixture = pathlib.Path(temporary)
         # The plugin launcher still needs these commands for cached startup.
         # The server can restore standard PATH entries during environment
@@ -266,66 +322,93 @@ def assert_screenshot_error_contract(binary: pathlib.Path) -> None:
         node = shutil.which("node")
         if node is not None:
             (fixture / "node").symlink_to(node)
-        for name in ["i3-msg", "wmctrl", "xprop", "systemctl"]:
+        for name in ["hyprctl", "i3-msg", "systemctl"]:
             command = fixture / name
             command.write_text("#!/bin/sh\nexit 1\n", encoding="utf-8")
             command.chmod(0o700)
-        client = McpClient(
-            binary,
-            {
-                "PATH": str(fixture),
-                "XDG_RUNTIME_DIR": str(fixture),
-                "DBUS_SESSION_BUS_ADDRESS": f"unix:path={fixture / 'absent-bus'}",
-                "AT_SPI_BUS_ADDRESS": f"unix:path={fixture / 'absent-atspi-bus'}",
-                "I3SOCK": str(fixture / "absent-i3.sock"),
-                "DISPLAY": "absent-x11",
-                "XDG_SESSION_TYPE": "x11",
-            },
+        niri = fixture / "niri"
+        windows_json = json.dumps(
+            [{
+                "id": 210,
+                "title": "MCP regression window",
+                "app_id": "mcp-regression",
+                "is_focused": False,
+            }]
         )
-        try:
-            client.request(
-                "initialize",
+        niri.write_text(
+            "#!/bin/sh\n"
+            'case "$*" in\n'
+            f"  'msg --json windows') printf '%s\\n' '{windows_json}' ;;\n"
+            "  'msg --json outputs') printf '%s\\n' '{}' ;;\n"
+            "  'msg --json workspaces') printf '%s\\n' '[]' ;;\n"
+            "  *) exit 1 ;;\n"
+            "esac\n",
+            encoding="utf-8",
+        )
+        niri.chmod(0o700)
+        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as niri_socket:
+            socket_path = fixture / "niri.sock"
+            niri_socket.bind(str(socket_path))
+            client = McpClient(
+                binary,
                 {
-                    "protocolVersion": "2024-11-05",
-                    "capabilities": {},
-                    "clientInfo": {"name": "screenshot-error-contract", "version": "0"},
+                    "PATH": str(fixture),
+                    "COMPUTER_USE_LINUX_COSMIC_HELPER": str(niri),
+                    "NIRI_SOCKET": str(socket_path),
+                    "XDG_RUNTIME_DIR": str(fixture),
+                    "DBUS_SESSION_BUS_ADDRESS": f"unix:path={fixture / 'absent-bus'}",
+                    "AT_SPI_BUS_ADDRESS": f"unix:path={fixture / 'absent-atspi-bus'}",
+                    "WAYLAND_DISPLAY": "absent-wayland",
+                    "DISPLAY": "absent-x11",
                 },
             )
-            client.notify("notifications/initialized", {})
-            result = client.request(
-                "tools/call",
-                {"name": "screenshot", "arguments": {"window_id": 210}},
-            )["result"]
-            content = result.get("content") or []
-            if (
-                result.get("isError") is not True
-                or len(content) != 1
-                or content[0].get("type") != "text"
-                or not content[0].get("text", "").startswith("targeted screenshot failed: ")
-            ):
-                raise AssertionError(f"screenshot execution error contract changed: {result!r}")
+            try:
+                client.request(
+                    "initialize",
+                    {
+                        "protocolVersion": "2024-11-05",
+                        "capabilities": {},
+                        "clientInfo": {"name": "screenshot-error-contract", "version": "0"},
+                    },
+                )
+                client.notify("notifications/initialized", {})
+                result = client.request(
+                    "tools/call",
+                    {
+                        "name": "screenshot",
+                        "arguments": {"window_id": 210, "raise_window": False},
+                    },
+                )["result"]
+                expected_error = (
+                    "targeted screenshot failed: "
+                    "raise_window=false requires the requested window to already be focused"
+                )
+                if result.get("isError") is not True or result.get("content") != [
+                    {"type": "text", "text": expected_error}
+                ]:
+                    raise AssertionError(f"screenshot execution error contract changed: {result!r}")
 
-            # A tool execution failure must leave the same MCP process usable.
-            tools = client.request("tools/list", {})["result"]["tools"]
-            if {tool["name"] for tool in tools} != EXPECTED_TOOLS:
-                raise AssertionError("MCP tool listing changed after screenshot failure")
+                # A tool execution failure must leave the same MCP process usable.
+                tools = client.request("tools/list", {})["result"]["tools"]
+                if {tool["name"] for tool in tools} != EXPECTED_TOOLS:
+                    raise AssertionError("MCP tool listing changed after screenshot failure")
 
-            malformed = client.request(
-                "tools/call",
-                {"name": "screenshot", "arguments": {"window_id": "invalid"}},
-            )["result"]
-            if malformed.get("isError") is not True:
-                raise AssertionError(f"malformed tool arguments lost isError: {malformed!r}")
+                malformed = client.request(
+                    "tools/call",
+                    {"name": "screenshot", "arguments": {"window_id": "invalid"}},
+                )["result"]
+                if malformed.get("isError") is not True:
+                    raise AssertionError(f"malformed tool arguments lost isError: {malformed!r}")
 
-            unknown = client.request(
-                "tools/call",
-                {"name": "nonexistent_tool", "arguments": {}},
-                allow_protocol_error=True,
-            )
-            if "result" in unknown or (unknown.get("error") or {}).get("code") != -32602:
-                raise AssertionError(f"unknown tool lost its JSON-RPC error: {unknown!r}")
-        finally:
-            client.close()
+                unknown = client.request(
+                    "tools/call",
+                    {"name": "nonexistent_tool", "arguments": {}},
+                    allow_protocol_error=True,
+                )
+                if "result" in unknown or (unknown.get("error") or {}).get("code") != -32602:
+                    raise AssertionError(f"unknown tool lost its JSON-RPC error: {unknown!r}")
+            finally:
+                client.close()
 
 
 def main() -> int:
@@ -342,7 +425,7 @@ def main() -> int:
     version = package_version(repo)
     annotation_partition = (
         READ_ONLY_TOOLS | NON_DESTRUCTIVE_MUTATING_TOOLS | DESTRUCTIVE_MUTATING_TOOLS
-    ) - {SHELL_TOOL}
+    ) - ({SHELL_TOOL} | REPL_TOOLS)
     if annotation_partition != EXPECTED_TOOLS:
         raise AssertionError(
             "tool annotation classes do not cover the expected MCP tool set: "
@@ -374,9 +457,10 @@ def main() -> int:
         instructions = initialize.get("instructions") or ""
         assert_no_injection_text("server instructions", instructions)
         for required in [
-            "Start each turn with get_app_state",
-            "refuse to send input when focus cannot be verified",
-            "Tools with readOnlyHint=false change app state",
+            "Begin every turn that uses Computer Use by calling get_app_state",
+            "Use list_windows/focused_window before targeted keyboard input",
+            "Tools with readOnlyHint=false may mutate local desktop or application state",
+            "refuse targeted input if focus cannot be verified",
         ]:
             if required not in instructions:
                 raise AssertionError(f"server instructions are missing safety guidance: {required!r}")
@@ -400,23 +484,136 @@ def main() -> int:
                 raise AssertionError(f"{name} exposes a raw process-control parameter: {sorted(props)}")
             if name in {"press_key", "type_text", "activate_window"} and not FOCUS_SELECTORS <= props:
                 raise AssertionError(f"{name} is missing focus target selectors: {sorted(FOCUS_SELECTORS - props)}")
+            if name in {"press_key", "type_text"} and not BACKGROUND_KEYBOARD_PROPS <= props:
+                raise AssertionError(f"{name} is missing background delivery parameters: {sorted(BACKGROUND_KEYBOARD_PROPS - props)}")
             if name == "click" and not SEMANTIC_SELECTORS <= props:
                 raise AssertionError(f"{name} is missing semantic element selectors: {sorted(SEMANTIC_SELECTORS - props)}")
             if name in {"perform_action", "set_value"} and not OBJECT_REF_SELECTORS <= props:
                 raise AssertionError(f"{name} is missing object/semantic element selectors: {sorted(OBJECT_REF_SELECTORS - props)}")
+            if name in POST_ACTION_CAPTURE_TOOLS and not POST_ACTION_CAPTURE_PROPS <= props:
+                raise AssertionError(f"{name} is missing post-action capture parameters: {sorted(POST_ACTION_CAPTURE_PROPS - props)}")
+            if name in {"screenshot", "get_app_state"} and "screenshot_file_path" not in props:
+                raise AssertionError(f"{name} is missing screenshot_file_path")
 
         doctor = client.request("tools/call", {"name": "doctor", "arguments": {}})["result"]
         content = doctor.get("content") or []
         if not content or content[0].get("type") != "text":
             raise AssertionError(f"doctor did not return text content: {doctor!r}")
         report = json.loads(content[0].get("text") or "{}")
-        for section in ["platform", "accessibility", "windowing", "commands", "readiness"]:
+        for section in ["platform", "accessibility", "windowing", "input", "portals", "readiness"]:
             if section not in report:
                 raise AssertionError(f"doctor report missing {section!r}: {report.keys()}")
+
+        batch = client.request(
+            "tools/call",
+            {
+                "name": "run_batch",
+                "arguments": {
+                    "steps": [
+                        {"tool": "run_shell", "args": {"command": "echo nope"}},
+                    ]
+                },
+            },
+        )["result"]
+        if batch.get("isError") is not True:
+            raise AssertionError(f"run_batch failed to reject run_shell: {batch!r}")
     finally:
         client.close()
 
     assert_screenshot_error_contract(binary)
+
+    repl_client = McpClient(binary, {"COMPUTER_USE_LINUX_ENABLE_REPL": "1"})
+    try:
+        repl_client.request(
+            "initialize",
+            {
+                "protocolVersion": "2024-11-05",
+                "capabilities": {},
+                "clientInfo": {"name": "repl-opt-in-contract", "version": "0"},
+            },
+        )
+        repl_client.notify("notifications/initialized", {})
+        tools = repl_client.request("tools/list", {})["result"]["tools"]
+        if {tool["name"] for tool in tools} != EXPECTED_TOOLS | REPL_TOOLS:
+            raise AssertionError(f"repl opt-in changed the wrong tool set: {[t['name'] for t in tools]}")
+        for tool in tools:
+            assert_tool_annotations(tool)
+        js_eval = repl_client.request(
+            "tools/call",
+            {
+                "name": "js",
+                "arguments": {
+                    "code": "const v = 6 * 7; return { v };",
+                    "timeout_ms": 5000,
+                },
+            },
+        )["result"]
+        js_content = js_eval.get("content") or []
+        if js_eval.get("isError") is True or not js_content:
+            raise AssertionError(f"js smoke failed: {js_eval!r}")
+        js_report = json.loads(js_content[0].get("text") or "{}")
+        if js_report.get("value") != {"v": 42}:
+            raise AssertionError(f"unexpected js smoke value: {js_report!r}")
+        js_reset = repl_client.request("tools/call", {"name": "js_reset", "arguments": {}})["result"]
+        if js_reset.get("isError") is True:
+            raise AssertionError(f"js_reset smoke failed: {js_reset!r}")
+    finally:
+        repl_client.close()
+
+    notification_client = McpClient(binary, {"COMPUTER_USE_LINUX_NOTIFY_ON_COMPLETE": "1"})
+    try:
+        notification_client.request("initialize", {
+            "protocolVersion": "2024-11-05", "capabilities": {},
+            "clientInfo": {"name": "completion-contract", "version": "0"},
+        })
+        notification_client.notify("notifications/initialized", {})
+        tools = notification_client.request("tools/list", {})["result"]["tools"]
+        if {tool["name"] for tool in tools} != EXPECTED_TOOLS | {COMPLETION_TOOL}:
+            raise AssertionError("completion opt-in changed the wrong tool set")
+        completion = next(tool for tool in tools if tool["name"] == COMPLETION_TOOL)
+        assert_tool_annotations(completion)
+        if schema_properties(completion):
+            raise AssertionError("completion notification must not accept process parameters")
+    finally:
+        notification_client.close()
+
+    repl_only_client = McpClient(binary, {"COMPUTER_USE_LINUX_REPL_ONLY": "1"})
+    try:
+        init = repl_only_client.request(
+            "initialize",
+            {
+                "protocolVersion": "2024-11-05",
+                "capabilities": {},
+                "clientInfo": {"name": "repl-only-contract", "version": "0"},
+            },
+        )["result"]
+        repl_only_client.notify("notifications/initialized", {})
+        instructions = init.get("instructions") or ""
+        assert_no_injection_text("repl-only instructions", instructions)
+        if len(instructions) > 800:
+            raise AssertionError(f"repl-only instructions should stay compact (got {len(instructions)} chars)")
+        tools = repl_only_client.request("tools/list", {})["result"]["tools"]
+        if {tool["name"] for tool in tools} != {"js", "js_reset"}:
+            raise AssertionError(f"repl-only exposed unexpected tools: {[tool['name'] for tool in tools]}")
+        for tool in tools:
+            assert_tool_annotations(tool)
+        res = repl_only_client.request(
+            "tools/call",
+            {
+                "name": "js",
+                "arguments": {
+                    "code": "const d = await desktop.doctor(); return { hasReadiness: Boolean(d?.readiness), hasHelp: desktop.help().includes('desktop.window') };",
+                    "timeout_ms": 5000,
+                },
+            },
+        )["result"]
+        if res.get("isError") is True:
+            raise AssertionError(f"repl-only js doctor call failed: {res!r}")
+        report = json.loads((res.get("content") or [{}])[0].get("text") or "{}")
+        if report.get("value") != {"hasReadiness": True, "hasHelp": True}:
+            raise AssertionError(f"unexpected repl-only js result: {report!r}")
+    finally:
+        repl_only_client.close()
 
     shell_home = tempfile.TemporaryDirectory(prefix="computer-use-linux-shell-home-")
     pathlib.Path(shell_home.name, ".profile").write_text(
