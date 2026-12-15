@@ -1499,7 +1499,7 @@ fn parse_invocation(arguments: &[String]) -> Result<Invocation, String> {
     }
 }
 
-fn main() -> ExitCode {
+pub(crate) fn main() -> ExitCode {
     let arguments: Vec<String> = std::env::args_os()
         .skip(1)
         .map(|argument| argument.to_string_lossy().into_owned())

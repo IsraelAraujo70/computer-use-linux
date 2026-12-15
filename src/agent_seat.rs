@@ -1163,7 +1163,9 @@ mod sway {
     use super::*;
     use crate::windowing::wayland_session::{self, bounded_sync, SyncState};
     use std::io::{Read, Write};
-    use std::os::fd::{AsFd, FromRawFd, OwnedFd};
+    #[cfg(target_os = "linux")]
+    use std::os::fd::FromRawFd;
+    use std::os::fd::{AsFd, OwnedFd};
     use std::os::unix::net::UnixStream;
     use wayland_client::protocol::{wl_callback, wl_pointer, wl_registry, wl_seat};
     use wayland_client::{
@@ -1745,6 +1747,12 @@ mod sway {
         }
     }
 
+    #[cfg(not(target_os = "linux"))]
+    fn keymap_fd(_keymap: &str) -> Result<OwnedFd> {
+        anyhow::bail!("the agent seat keymap needs Linux")
+    }
+
+    #[cfg(target_os = "linux")]
     fn keymap_fd(keymap: &str) -> Result<OwnedFd> {
         // SAFETY: memfd_create takes a NUL-terminated name and returns a new fd.
         let raw = unsafe { libc::memfd_create(c"cul-agent-keymap".as_ptr(), libc::MFD_CLOEXEC) };

@@ -491,7 +491,7 @@ fn validate_probe_base(path: &Path, uid: libc::uid_t) -> Result<(), String> {
     }
     let mode = metadata.permissions().mode();
     let user_owned_safe_directory = metadata.uid() == uid && mode & 0o022 == 0;
-    let root_owned_sticky_directory = metadata.uid() == 0 && mode & libc::S_ISVTX != 0;
+    let root_owned_sticky_directory = metadata.uid() == 0 && mode & 0o1000 != 0;
     if !user_owned_safe_directory && !root_owned_sticky_directory {
         return Err("directory is not private or root-owned sticky".to_string());
     }

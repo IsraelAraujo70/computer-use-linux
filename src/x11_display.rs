@@ -137,21 +137,35 @@ impl Stream for DeadlineStream {
     }
 }
 
-pub(crate) fn connect_unix(path: &str, deadline: Instant) -> io::Result<UnixStream> {
-    remaining(deadline)?;
+/// A new nonblocking, close-on-exec Unix stream socket.
+pub(crate) fn nonblocking_unix_socket() -> io::Result<OwnedFd> {
+    #[cfg(target_os = "linux")]
+    let kind = libc::SOCK_STREAM | libc::SOCK_CLOEXEC | libc::SOCK_NONBLOCK;
+    // macOS has no SOCK_* flags; set them on the descriptor below.
+    #[cfg(not(target_os = "linux"))]
+    let kind = libc::SOCK_STREAM;
     // SAFETY: socket returns a new descriptor owned below or -1 on failure.
-    let raw = unsafe {
-        libc::socket(
-            libc::AF_UNIX,
-            libc::SOCK_STREAM | libc::SOCK_CLOEXEC | libc::SOCK_NONBLOCK,
-            0,
-        )
-    };
+    let raw = unsafe { libc::socket(libc::AF_UNIX, kind, 0) };
     if raw == -1 {
         return Err(io::Error::last_os_error());
     }
     // SAFETY: raw is a new owned descriptor.
     let fd = unsafe { OwnedFd::from_raw_fd(raw) };
+    #[cfg(not(target_os = "linux"))]
+    // SAFETY: fcntl on a descriptor this function owns.
+    unsafe {
+        if libc::fcntl(raw, libc::F_SETFD, libc::FD_CLOEXEC) == -1
+            || libc::fcntl(raw, libc::F_SETFL, libc::O_NONBLOCK) == -1
+        {
+            return Err(io::Error::last_os_error());
+        }
+    }
+    Ok(fd)
+}
+
+pub(crate) fn connect_unix(path: &str, deadline: Instant) -> io::Result<UnixStream> {
+    remaining(deadline)?;
+    let fd = nonblocking_unix_socket()?;
     // SAFETY: zero is valid for sockaddr_un; all used fields are filled below.
     let mut address: libc::sockaddr_un = unsafe { std::mem::zeroed() };
     address.sun_family = libc::AF_UNIX as _;

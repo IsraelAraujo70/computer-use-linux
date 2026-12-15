@@ -2963,7 +2963,7 @@ fn request_token(prefix: &str) -> String {
     .collect()
 }
 
-#[cfg(test)]
+#[cfg(all(test, target_os = "linux"))]
 mod eis_tests;
 
 #[cfg(test)]

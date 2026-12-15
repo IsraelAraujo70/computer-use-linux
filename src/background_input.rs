@@ -673,11 +673,17 @@ struct TtyProcess {
     environ: Vec<u8>,
 }
 
+#[cfg(target_os = "linux")]
 fn tty_numbers(tty: &Path) -> Result<(u32, u32)> {
     let rdev = fs::metadata(tty)
         .with_context(|| format!("cannot read {}", tty.display()))?
         .rdev();
     Ok((libc::major(rdev), libc::minor(rdev)))
+}
+
+#[cfg(not(target_os = "linux"))]
+fn tty_numbers(tty: &Path) -> Result<(u32, u32)> {
+    anyhow::bail!("tty device numbers of {} need Linux", tty.display())
 }
 
 /// A tty's (major, minor) device numbers.
@@ -1173,6 +1179,12 @@ fn screen_client_may_attach(args: &[String], server: u32, name: Option<&str>) ->
     }
 }
 
+#[cfg(not(target_os = "linux"))]
+fn pidfd_getfd(_pid: u32, _fd: i32) -> std::result::Result<std::os::fd::OwnedFd, std::io::Error> {
+    Err(std::io::ErrorKind::Unsupported.into())
+}
+
+#[cfg(target_os = "linux")]
 fn pidfd_getfd(pid: u32, fd: i32) -> std::result::Result<std::os::fd::OwnedFd, std::io::Error> {
     use std::os::fd::FromRawFd;
     // SAFETY: plain syscalls on integers; each returned fd is owned once.
@@ -1657,6 +1669,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(target_os = "linux")]
     fn pty_master_writes_reach_the_slave_and_stop_when_it_is_full() {
         use std::io::Read;
         use std::os::fd::FromRawFd;

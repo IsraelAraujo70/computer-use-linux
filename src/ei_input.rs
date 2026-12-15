@@ -1,7 +1,12 @@
 //! A portal-owned EIS connection. Input starts only after the requested devices
 //! have resumed, rather than treating the transport handshake as device readiness.
-use anyhow::{anyhow, bail, Context, Result};
+#![cfg_attr(not(target_os = "linux"), allow(dead_code))]
+#[cfg(target_os = "linux")]
+use anyhow::{anyhow, bail};
+use anyhow::{Context, Result};
+#[cfg(target_os = "linux")]
 use futures_util::StreamExt;
+#[cfg(target_os = "linux")]
 use reis::{
     ei,
     event::{Device, DeviceCapability, EiEvent},
@@ -24,6 +29,7 @@ pub(crate) enum Input {
     Scroll(u32, i32),
 }
 
+#[cfg(target_os = "linux")]
 struct InputDevice {
     device: Device,
     active: bool,
@@ -37,6 +43,12 @@ pub(crate) struct EiInput {
 }
 
 impl EiInput {
+    #[cfg(not(target_os = "linux"))]
+    pub(crate) async fn connect(_stream: UnixStream, _kind: DeviceKind) -> Result<Self> {
+        anyhow::bail!("EIS input needs Linux")
+    }
+
+    #[cfg(target_os = "linux")]
     pub(crate) async fn connect(stream: UnixStream, kind: DeviceKind) -> Result<Self> {
         // reis's event stream is !Send. Give each granted session a private
         // thread; dropping every sender closes its channel and ends the thread.
@@ -83,6 +95,7 @@ impl EiInput {
     }
 }
 
+#[cfg(target_os = "linux")]
 async fn worker(
     stream: UnixStream,
     kind: DeviceKind,
@@ -143,6 +156,7 @@ async fn worker(
     }
 }
 
+#[cfg(target_os = "linux")]
 fn handle_event(
     event: EiEvent,
     kind: DeviceKind,
@@ -209,6 +223,7 @@ fn handle_event(
     Ok(())
 }
 
+#[cfg(target_os = "linux")]
 fn device_ready(kind: DeviceKind, devices: &[InputDevice]) -> bool {
     let available = |name: &str| {
         devices.iter().any(|state| {
@@ -230,6 +245,7 @@ fn device_ready(kind: DeviceKind, devices: &[InputDevice]) -> bool {
     }
 }
 
+#[cfg(target_os = "linux")]
 fn emit(input: Input, connection: &reis::event::Connection, devices: &[InputDevice]) -> Result<()> {
     let key_state = |state| {
         if state == 0 {
@@ -323,7 +339,7 @@ fn emit(input: Input, connection: &reis::event::Connection, devices: &[InputDevi
     Ok(())
 }
 
-#[cfg(test)]
+#[cfg(all(test, target_os = "linux"))]
 mod tests {
     use super::*;
     use reis::{

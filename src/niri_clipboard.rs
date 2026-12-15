@@ -11,7 +11,9 @@ use sha2::{Digest, Sha256};
 use std::collections::HashMap;
 use std::fs::File;
 use std::io::{Read, Write};
-use std::os::fd::{AsFd, AsRawFd, FromRawFd, OwnedFd, RawFd};
+#[cfg(target_os = "linux")]
+use std::os::fd::{FromRawFd, RawFd};
+use std::os::fd::{AsFd, AsRawFd, OwnedFd};
 use std::os::unix::process::CommandExt;
 use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
@@ -506,6 +508,12 @@ fn connect_wayland(deadline: Instant) -> Result<Connection> {
     Connection::from_socket(socket).context("Wayland connection failed")
 }
 
+#[cfg(not(target_os = "linux"))]
+fn make_pipe() -> Result<(OwnedFd, OwnedFd)> {
+    anyhow::bail!("the niri clipboard needs Linux")
+}
+
+#[cfg(target_os = "linux")]
 fn make_pipe() -> Result<(OwnedFd, OwnedFd)> {
     let mut fds = [0 as RawFd; 2];
     // SAFETY: fds is a valid two-element array for pipe2 to fill.
@@ -820,7 +828,7 @@ impl Dispatch<ZwlrDataControlSourceV1, ()> for ClipboardState {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, target_os = "linux"))]
 mod tests {
     use super::*;
 

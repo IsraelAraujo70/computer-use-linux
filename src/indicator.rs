@@ -21,8 +21,7 @@ use std::{
     env,
     fs::{File, OpenOptions, TryLockError},
     io::{self, ErrorKind},
-    os::linux::net::SocketAddrExt,
-    os::unix::net::{SocketAddr, UnixDatagram},
+    os::unix::net::UnixDatagram,
     path::{Path, PathBuf},
     process::Stdio,
     sync::{
@@ -648,10 +647,16 @@ fn client_socket() -> Option<UnixDatagram> {
         std::process::id(),
         NEXT.fetch_add(1, Ordering::Relaxed)
     );
-    SocketAddr::from_abstract_name(name.as_bytes())
-        .and_then(|address| UnixDatagram::bind_addr(&address))
-        .or_else(|_| UnixDatagram::unbound())
-        .ok()
+    #[cfg(target_os = "linux")]
+    let bound = {
+        use std::os::{linux::net::SocketAddrExt, unix::net::SocketAddr};
+        SocketAddr::from_abstract_name(name.as_bytes())
+            .and_then(|address| UnixDatagram::bind_addr(&address))
+    };
+    // Abstract addresses are Linux-only; elsewhere only the replies are lost.
+    #[cfg(not(target_os = "linux"))]
+    let bound: io::Result<UnixDatagram> = Err(io::Error::other(name));
+    bound.or_else(|_| UnixDatagram::unbound()).ok()
 }
 
 /// Whether text for an element with this AT-SPI role must be masked: a

@@ -1,11 +1,17 @@
 use anyhow::{bail, Context, Result};
-use std::os::fd::{AsFd, AsRawFd, FromRawFd, OwnedFd, RawFd};
+use std::os::fd::{AsFd, AsRawFd, OwnedFd, RawFd};
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 use wayland_client::protocol::wl_callback;
 use wayland_client::{Connection, Dispatch, EventQueue};
 
+#[cfg(not(target_os = "linux"))]
+pub(crate) fn peer_pid(_fd: RawFd) -> Result<u32> {
+    bail!("Wayland compositor sockets need Linux")
+}
+
+#[cfg(target_os = "linux")]
 pub(crate) fn peer_pid(fd: RawFd) -> Result<u32> {
     // SAFETY: zero is a valid initial value for the plain credentials structure.
     let mut credentials: libc::ucred = unsafe { std::mem::zeroed() };
@@ -79,19 +85,7 @@ pub(crate) fn connect_nonblocking(path: &Path) -> std::io::Result<OwnedFd> {
     }
     // Nonblocking connect makes a full compositor backlog a failed diagnostic,
     // rather than letting a readiness query stall the server.
-    // SAFETY: socket has no pointer arguments and returns a new owned fd.
-    let raw = unsafe {
-        libc::socket(
-            libc::AF_UNIX,
-            libc::SOCK_STREAM | libc::SOCK_NONBLOCK | libc::SOCK_CLOEXEC,
-            0,
-        )
-    };
-    if raw < 0 {
-        return Err(std::io::Error::last_os_error());
-    }
-    // SAFETY: raw is a newly created descriptor owned by this function.
-    let fd = unsafe { OwnedFd::from_raw_fd(raw) };
+    let fd = crate::x11_display::nonblocking_unix_socket()?;
     // SAFETY: address contains a terminated path and remains valid for connect.
     let result = unsafe {
         libc::connect(
